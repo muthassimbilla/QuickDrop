@@ -1,0 +1,16 @@
+# Built binaries & logs
+*.exe
+*.apk
+*-error.txt
+*.log
+
+# Flutter / Android generated
+mobile/.dart_tool/
+mobile/build/
+mobile/.flutter-plugins*
+mobile/android/key.properties
+mobile/android/app/release.jks
+
+# OS files
+.DS_Store
+Thumbs.db

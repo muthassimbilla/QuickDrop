@@ -1,0 +1,89 @@
+import 'dart:convert';
+import 'dart:math';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/models.dart';
+
+class DeviceStore extends ChangeNotifier {
+  static const _kSettingsKey = 'qd_settings_v1';
+  static const _kDevicesKey = 'qd_devices_v1';
+
+  late SharedPreferences _prefs;
+  late AppSettings settings;
+  final List<SavedDevice> devices = [];
+  final List<PendingIncomingApproval> pendingApprovals = [];
+
+  Future<void> init() async {
+    _prefs = await SharedPreferences.getInstance();
+
+    final rawSettings = _prefs.getString(_kSettingsKey);
+    if (rawSettings != null) {
+      settings = AppSettings.fromJson(jsonDecode(rawSettings));
+    } else {
+      final rnd = Random.secure();
+      final hex = List.generate(6, (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+      settings = AppSettings(deviceId: 'phone-$hex', deviceName: 'My Phone');
+      await saveSettings();
+    }
+
+    final rawDevices = _prefs.getString(_kDevicesKey);
+    if (rawDevices != null) {
+      final list = (jsonDecode(rawDevices) as List).cast<Map<String, dynamic>>();
+      devices
+        ..clear()
+        ..addAll(list.map(SavedDevice.fromJson));
+    }
+    notifyListeners();
+  }
+
+  Future<void> saveSettings() async {
+    await _prefs.setString(_kSettingsKey, jsonEncode(settings.toJson()));
+    notifyListeners();
+  }
+
+  Future<void> _saveDevices() async {
+    await _prefs.setString(_kDevicesKey, jsonEncode(devices.map((d) => d.toJson()).toList()));
+    notifyListeners();
+  }
+
+  Future<void> upsertDevice(SavedDevice dev) async {
+    final idx = devices.indexWhere((d) => d.id == dev.id);
+    if (idx >= 0) {
+      devices[idx] = dev;
+    } else {
+      devices.add(dev);
+    }
+    await _saveDevices();
+  }
+
+  Future<void> setDeviceTrusted(String id, bool trusted) async {
+    final idx = devices.indexWhere((d) => d.id == id);
+    if (idx >= 0) {
+      devices[idx].trusted = trusted;
+      await _saveDevices();
+    }
+  }
+
+  Future<void> removeDevice(String id) async {
+    devices.removeWhere((d) => d.id == id);
+    await _saveDevices();
+  }
+
+  void setOnlineStatus(String id, bool online) {
+    final idx = devices.indexWhere((d) => d.id == id);
+    if (idx >= 0 && devices[idx].isOnline != online) {
+      devices[idx].isOnline = online;
+      notifyListeners();
+    }
+  }
+
+  void addPendingApproval(PendingIncomingApproval approval) {
+    pendingApprovals.add(approval);
+    notifyListeners();
+  }
+
+  void removePendingApproval(String transferId) {
+    pendingApprovals.removeWhere((a) => a.transferId == transferId);
+    notifyListeners();
+  }
+}

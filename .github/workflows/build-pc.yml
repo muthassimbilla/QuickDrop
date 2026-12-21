@@ -1,0 +1,94 @@
+name: Build QuickDrop PC (Ultra-Fast Release + Telegram)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'pc/**'
+      - '.github/workflows/build-pc.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  build-pc:
+    # Ubuntu runner boots ~5x faster than Windows and cross-compiles a 100% native Windows .exe (zero CGO!)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: true
+          cache-dependency-path: pc/go.mod
+
+      - name: Compute Version & Filenames
+        id: meta
+        run: |
+          VER="v1.1.${{ github.run_number }}"
+          EXE="QuickDrop-PC-${VER}.exe"
+          ERR="QuickDrop-PC-${VER}-error.txt"
+          echo "version=$VER" >> $GITHUB_OUTPUT
+          echo "exe_name=$EXE" >> $GITHUB_OUTPUT
+          echo "err_file=$ERR" >> $GITHUB_OUTPUT
+
+      - name: Cross-Compile Windows Release EXE (Ultra-Fast)
+        env:
+          CGO_ENABLED: 0
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          EXE="${{ steps.meta.outputs.exe_name }}"
+          ERR="${{ steps.meta.outputs.err_file }}"
+          set -o pipefail
+          (
+            go mod tidy &&             go build -trimpath -ldflags="-H windowsgui -s -w -X main.AppVersion=${VER}" -o "${EXE}" .
+          ) 2>&1 | tee "${ERR}"
+
+      - name: Send Release EXE to Telegram (0 MB GitHub Artifact Storage)
+        if: success() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          EXE="${{ steps.meta.outputs.exe_name }}"
+          CAPTION="Project: QuickDrop LAN (PC)
+          Version: ${VER}
+          File: ${EXE}
+          Status: Ultra-Fast Release Build Successful"
+          curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAPTION}" -F "document=@${EXE}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
+
+      - name: Send Error Log TXT to Telegram on Failure
+        if: failure() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          ERR="${{ steps.meta.outputs.err_file }}"
+          [ -f "$ERR" ] || echo "Build failed before log capture." > "$ERR"
+          CAPTION="Project: QuickDrop LAN (PC)
+          Version: ${VER}
+          Status: Build Failed (See error log attached)"
+          curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAPTION}" -F "document=@${ERR}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
+
+      - name: Auto-Delete Failed Runs & Leftover Artifacts on Success
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO="${{ github.repository }}"
+          for id in $(gh api "repos/${REPO}/actions/workflows/build-pc.yml/runs?per_page=100" --jq '.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id'); do
+            gh api --method DELETE "repos/${REPO}/actions/runs/${id}" 2>/dev/null || true
+          done
+          for aid in $(gh api "repos/${REPO}/actions/artifacts?per_page=100" --jq '.artifacts[].id'); do
+            gh api --method DELETE "repos/${REPO}/actions/artifacts/${aid}" 2>/dev/null || true
+          done

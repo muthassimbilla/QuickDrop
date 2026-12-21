@@ -1,0 +1,50 @@
+//go:build !windows
+
+package platform
+
+import (
+	"fmt"
+	"os/exec"
+	"runtime"
+	"syscall"
+)
+
+func SetKeepAwake(enable bool) {}
+
+func GetFreeDiskSpace(dirPath string) (uint64, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dirPath, &stat); err != nil {
+		return 0, err
+	}
+	return stat.Bavail * uint64(stat.Bsize), nil
+}
+
+func SetStartup(enable bool) error { return nil }
+
+func SetContextMenu(enable bool) error { return nil }
+
+func ShowNotification(title, message string) {}
+
+func FixWindowsFirewall(httpPort, discoveryPort int) error { return nil }
+
+func WriteClipboard(text string) error {
+	return fmt.Errorf("clipboard write not implemented on %s", runtime.GOOS)
+}
+
+func ReadClipboard() (string, error) {
+	return "", fmt.Errorf("clipboard read not implemented on %s", runtime.GOOS)
+}
+
+func OpenFolder(dirPath string) error {
+	if runtime.GOOS == "darwin" {
+		return exec.Command("open", dirPath).Start()
+	}
+	return exec.Command("xdg-open", dirPath).Start()
+}
+
+func OpenCompactPopup(url string, width, height int) error {
+	if runtime.GOOS == "darwin" {
+		return exec.Command("open", url).Start()
+	}
+	return exec.Command("xdg-open", url).Start()
+}

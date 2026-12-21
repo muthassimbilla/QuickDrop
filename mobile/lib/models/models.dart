@@ -1,0 +1,146 @@
+class SavedDevice {
+  final String id;
+  final String name;
+  final String deviceType; // "pc" or "phone"
+  final String ip;
+  final int port;
+  final String authToken;
+  bool trusted; // Per-device Auto-Accept toggle
+  bool isOnline;
+
+  SavedDevice({
+    required this.id,
+    required this.name,
+    required this.deviceType,
+    required this.ip,
+    required this.port,
+    required this.authToken,
+    this.trusted = true,
+    this.isOnline = false,
+  });
+
+  String get baseUrl => 'http://$ip:$port';
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'device_type': deviceType,
+        'ip': ip,
+        'port': port,
+        'auth_token': authToken,
+        'trusted': trusted,
+      };
+
+  factory SavedDevice.fromJson(Map<String, dynamic> j) => SavedDevice(
+        id: j['id'] ?? '',
+        name: j['name'] ?? 'Unknown Device',
+        deviceType: j['device_type'] ?? 'pc',
+        ip: j['ip'] ?? '',
+        port: j['port'] ?? 53317,
+        authToken: j['auth_token'] ?? '',
+        trusted: j['trusted'] ?? true,
+      );
+}
+
+enum TransferStatus { queued, inProgress, paused, completed, failed }
+
+class TransferItem {
+  final String id;
+  final String direction; // "send" or "receive"
+  final String deviceId;
+  final String deviceName;
+  final String filePath;
+  final String fileName;
+  final String relPath;
+  final bool isFolder;
+  final int totalBytes;
+  int sentBytes;
+  double speedBytesPerSec;
+  TransferStatus status;
+  String? errorMessage;
+  bool cancelRequested;
+
+  TransferItem({
+    required this.id,
+    this.direction = 'send',
+    required this.deviceId,
+    required this.deviceName,
+    required this.filePath,
+    required this.fileName,
+    this.relPath = '',
+    this.isFolder = false,
+    required this.totalBytes,
+    this.sentBytes = 0,
+    this.speedBytesPerSec = 0,
+    this.status = TransferStatus.queued,
+    this.errorMessage,
+    this.cancelRequested = false,
+  });
+
+  double get progress => totalBytes > 0 ? (sentBytes / totalBytes).clamp(0.0, 1.0) : 1.0;
+
+  String get etaText {
+    if (speedBytesPerSec <= 0 || sentBytes >= totalBytes) return '--';
+    final remainingSec = ((totalBytes - sentBytes) / speedBytesPerSec).round();
+    if (remainingSec < 60) return '${remainingSec}s';
+    final mins = remainingSec ~/ 60;
+    final secs = remainingSec % 60;
+    return '${mins}m ${secs}s';
+  }
+}
+
+class PendingIncomingApproval {
+  final String transferId;
+  final String deviceName;
+  final String fileName;
+  final int totalBytes;
+  final void Function(bool accept) decide;
+
+  PendingIncomingApproval({
+    required this.transferId,
+    required this.deviceName,
+    required this.fileName,
+    required this.totalBytes,
+    required this.decide,
+  });
+}
+
+class AppSettings {
+  String deviceId;
+  String deviceName;
+  bool globalAutoAccept;
+  bool autoCopyText;
+  bool autoOrganize;
+  bool keepAwake;
+  String duplicatePolicy; // "auto_rename", "overwrite", "skip"
+
+  AppSettings({
+    required this.deviceId,
+    required this.deviceName,
+    this.globalAutoAccept = true,
+    this.autoCopyText = true,
+    this.autoOrganize = true,
+    this.keepAwake = true,
+    this.duplicatePolicy = 'auto_rename',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'device_id': deviceId,
+        'device_name': deviceName,
+        'global_auto_accept': globalAutoAccept,
+        'auto_copy_text': autoCopyText,
+        'auto_organize': autoOrganize,
+        'keep_awake': keepAwake,
+        'duplicate_policy': duplicatePolicy,
+      };
+
+  factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
+        deviceId: j['device_id'] ?? '',
+        deviceName: j['device_name'] ?? 'My Phone',
+        globalAutoAccept: j['global_auto_accept'] ?? true,
+        autoCopyText: j['auto_copy_text'] ?? true,
+        autoOrganize: j['auto_organize'] ?? true,
+        keepAwake: j['keep_awake'] ?? true,
+        duplicatePolicy: j['duplicate_policy'] ?? 'auto_rename',
+      );
+}

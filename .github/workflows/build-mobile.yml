@@ -1,0 +1,155 @@
+name: Build QuickDrop Mobile (Ultra-Fast Release APK + Telegram)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/build-mobile.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Cache Pub & Gradle Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: mobile-deps-${{ hashFiles('mobile/pubspec.yaml') }}
+          restore-keys: |
+            mobile-deps-
+
+      - name: Compute Version & Filenames
+        id: meta
+        run: |
+          VER="v1.1.${{ github.run_number }}"
+          APK="QuickDrop-Mobile-${VER}-release.apk"
+          ERR="QuickDrop-Mobile-${VER}-error.txt"
+          echo "version=$VER" >> $GITHUB_OUTPUT
+          echo "build_name=1.1.${{ github.run_number }}" >> $GITHUB_OUTPUT
+          echo "apk_name=$APK" >> $GITHUB_OUTPUT
+          echo "err_file=$ERR" >> $GITHUB_OUTPUT
+
+      - name: Prepare Android Platform, Parallel Gradle, Desugaring & Optional Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
+          flutter create . --platforms=android --org com.quickdrop
+          cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+
+          # Enable parallel & cached Gradle execution for ultra-fast builds
+          cat >> android/gradle.properties << 'EOF'
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          org.gradle.configureondemand=true
+          org.gradle.jvmargs=-Xmx4G -XX:+UseParallelGC
+          EOF
+
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          import re
+          for name in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              p = Path(name)
+              if not p.exists():
+                  continue
+              s = p.read_text()
+              s = re.sub(r'minSdk\s*=?\s*flutter\.minSdkVersion', 'minSdk = 26' if name.endswith('.kts') else 'minSdkVersion 26', s)
+              if 'coreLibraryDesugaringEnabled' not in s:
+                  if name.endswith('.kts'):
+                      s = s.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true')
+                      s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")\n}\n'
+                  else:
+                      s = s.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true')
+                      s += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.0.4"\n}\n'
+              p.write_text(s)
+          PYEOF
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.jks
+            cat > android/key.properties << EOF
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=release.jks
+          EOF
+          fi
+
+      - name: Build Universal Phone Release APK (arm + arm64 — Skips Slow x86 Emulator ABIs)
+        run: |
+          ERR="${{ steps.meta.outputs.err_file }}"
+          APK="${{ steps.meta.outputs.apk_name }}"
+          set -o pipefail
+          (
+            flutter pub get &&             flutter build apk --release               --target-platform=android-arm,android-arm64               --build-name="${{ steps.meta.outputs.build_name }}"               --build-number="${{ github.run_number }}"
+          ) 2>&1 | tee "$ERR"
+          cp build/app/outputs/flutter-apk/app-release.apk "$APK"
+
+      - name: Send Release APK to Telegram (0 MB GitHub Artifact Storage)
+        if: success() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          APK="${{ steps.meta.outputs.apk_name }}"
+          CAPTION="Project: QuickDrop LAN (Android)
+          Version: ${VER}
+          File: ${APK}
+          Status: Ultra-Fast Release APK Build Successful"
+          curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAPTION}" -F "document=@${APK}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
+
+      - name: Send Error Log TXT to Telegram on Failure
+        if: failure() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          ERR="${{ steps.meta.outputs.err_file }}"
+          [ -f "$ERR" ] || echo "Build failed before log capture." > "$ERR"
+          CAPTION="Project: QuickDrop LAN (Android)
+          Version: ${VER}
+          Status: Build Failed (See error log attached)"
+          curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAPTION}" -F "document=@${ERR}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
+
+      - name: Auto-Delete Failed Runs & Leftover Artifacts on Success
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO="${{ github.repository }}"
+          for id in $(gh api "repos/${REPO}/actions/workflows/build-mobile.yml/runs?per_page=100" --jq '.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id'); do
+            gh api --method DELETE "repos/${REPO}/actions/runs/${id}" 2>/dev/null || true
+          done
+          for aid in $(gh api "repos/${REPO}/actions/artifacts?per_page=100" --jq '.artifacts[].id'); do
+            gh api --method DELETE "repos/${REPO}/actions/artifacts/${aid}" 2>/dev/null || true
+          done
