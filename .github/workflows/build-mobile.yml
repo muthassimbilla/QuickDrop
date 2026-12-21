@@ -81,7 +81,7 @@ jobs:
                   continue
               s = p.read_text()
               s = re.sub(r'minSdk\s*=?\s*flutter\.minSdkVersion', 'minSdk = 26' if name.endswith('.kts') else 'minSdkVersion 26', s)
-              s = re.sub(r'compileSdk\s*=?\s*flutter\.compileSdkVersion', 'compileSdk = 35' if name.endswith('.kts') else 'compileSdkVersion 35', s)
+              s = re.sub(r'compileSdk\s*=?\s*flutter\.compileSdkVersion', 'compileSdk = 36' if name.endswith('.kts') else 'compileSdkVersion 36', s)
               if 'coreLibraryDesugaringEnabled' not in s:
                   if name.endswith('.kts'):
                       s = s.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true')
