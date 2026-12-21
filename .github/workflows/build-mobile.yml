@@ -90,18 +90,18 @@ jobs:
                       s = s.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true')
                       s += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
               p.write_text(s)
-          # Force all Android library subprojects (e.g. :file_picker) to compile against SDK 36
+          # Force all Android library subprojects (e.g. :file_picker) to compile against SDK 36 AFTER plugin evaluation
           root_kts = Path("android/build.gradle.kts")
           if root_kts.exists():
               ks = root_kts.read_text()
-              if 'plugins.withId("com.android.library")' not in ks:
-                  ks += '\nsubprojects {\n    plugins.withId("com.android.library") {\n        extensions.configure<com.android.build.gradle.LibraryExtension>("android") {\n            compileSdk = 36\n        }\n    }\n}\n'
+              if "LibraryExtension::class.java" not in ks:
+                  ks += '\nsubprojects {\n    if (name != "app") {\n        afterEvaluate {\n            extensions.findByType(com.android.build.gradle.LibraryExtension::class.java)?.compileSdk = 36\n        }\n    }\n}\n'
                   root_kts.write_text(ks)
           root_groovy = Path("android/build.gradle")
           if root_groovy.exists():
               gs = root_groovy.read_text()
-              if 'plugins.withId("com.android.library")' not in gs:
-                  gs += '\nsubprojects {\n    plugins.withId("com.android.library") {\n        android {\n            compileSdk 36\n        }\n    }\n}\n'
+              if "compileSdk 36" not in gs:
+                  gs += '\nsubprojects {\n    if (name != "app") {\n        afterEvaluate {\n            if (project.hasProperty("android")) {\n                android.compileSdk = 36\n            }\n        }\n    }\n}\n'
                   root_groovy.write_text(gs)
           PYEOF
 
