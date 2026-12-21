@@ -8,15 +8,17 @@ class DeviceStore extends ChangeNotifier {
   static const _kSettingsKey = 'qd_settings_v1';
   static const _kDevicesKey = 'qd_devices_v1';
 
-  late SharedPreferences _prefs;
-  late AppSettings settings;
+  SharedPreferences? _prefs;
+  bool isInitialized = false;
+
+  AppSettings settings = AppSettings(deviceId: 'phone-init', deviceName: 'My Phone');
   final List<SavedDevice> devices = [];
   final List<PendingIncomingApproval> pendingApprovals = [];
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
 
-    final rawSettings = _prefs.getString(_kSettingsKey);
+    final rawSettings = _prefs!.getString(_kSettingsKey);
     if (rawSettings != null) {
       settings = AppSettings.fromJson(jsonDecode(rawSettings));
     } else {
@@ -26,23 +28,28 @@ class DeviceStore extends ChangeNotifier {
       await saveSettings();
     }
 
-    final rawDevices = _prefs.getString(_kDevicesKey);
+    final rawDevices = _prefs!.getString(_kDevicesKey);
     if (rawDevices != null) {
       final list = (jsonDecode(rawDevices) as List).cast<Map<String, dynamic>>();
       devices
         ..clear()
         ..addAll(list.map(SavedDevice.fromJson));
     }
+    isInitialized = true;
     notifyListeners();
   }
 
   Future<void> saveSettings() async {
-    await _prefs.setString(_kSettingsKey, jsonEncode(settings.toJson()));
+    if (_prefs != null) {
+      await _prefs!.setString(_kSettingsKey, jsonEncode(settings.toJson()));
+    }
     notifyListeners();
   }
 
   Future<void> _saveDevices() async {
-    await _prefs.setString(_kDevicesKey, jsonEncode(devices.map((d) => d.toJson()).toList()));
+    if (_prefs != null) {
+      await _prefs!.setString(_kDevicesKey, jsonEncode(devices.map((d) => d.toJson()).toList()));
+    }
     notifyListeners();
   }
 

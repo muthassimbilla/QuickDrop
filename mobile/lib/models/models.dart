@@ -113,6 +113,7 @@ class AppSettings {
   bool autoOrganize;
   bool keepAwake;
   String duplicatePolicy; // "auto_rename", "overwrite", "skip"
+  String themeMode; // "system", "light", "dark"
 
   AppSettings({
     required this.deviceId,
@@ -122,6 +123,7 @@ class AppSettings {
     this.autoOrganize = true,
     this.keepAwake = true,
     this.duplicatePolicy = 'auto_rename',
+    this.themeMode = 'system',
   });
 
   Map<String, dynamic> toJson() => {
@@ -132,6 +134,7 @@ class AppSettings {
         'auto_organize': autoOrganize,
         'keep_awake': keepAwake,
         'duplicate_policy': duplicatePolicy,
+        'theme_mode': themeMode,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
@@ -142,5 +145,6 @@ class AppSettings {
         autoOrganize: j['auto_organize'] ?? true,
         keepAwake: j['keep_awake'] ?? true,
         duplicatePolicy: j['duplicate_policy'] ?? 'auto_rename',
+        themeMode: j['theme_mode'] ?? 'system',
       );
 }
