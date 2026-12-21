@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../services/device_store.dart';
+import '../widgets/app_dialog.dart';
 
 class SettingsScreen extends StatelessWidget {
   final DeviceStore store;
@@ -9,20 +10,19 @@ class SettingsScreen extends StatelessWidget {
   Future<void> _requestBatteryExemption(BuildContext context) async {
     final status = await Permission.ignoreBatteryOptimizations.request();
     if (!context.mounted) return;
-    final msg = status.isGranted
-        ? 'Battery optimization disabled — multi-hour transfers enabled!'
-        : 'Open Android Settings -> Battery to allow unrestricted background usage.';
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-  }
-
-  Future<void> _requestAllPermissions(BuildContext context) async {
-    await Permission.camera.request();
-    await Permission.notification.request();
-    await Permission.manageExternalStorage.request();
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Camera, Storage & Notification permissions checked.')),
-    );
+    if (status.isGranted) {
+      await AppDialog.success(
+        context,
+        title: 'Battery Optimization Disabled',
+        message: 'Unrestricted background mode is enabled for uninterrupted multi-hour transfers.',
+      );
+    } else {
+      await AppDialog.warning(
+        context,
+        title: 'Battery Exemption Needed',
+        message: 'Open Android Settings -> Battery to allow unrestricted background usage for long transfers.',
+      );
+    }
   }
 
   @override
@@ -48,7 +48,12 @@ class SettingsScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text('App Theme', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Follows your phone Light/Dark mode automatically when set to System.',
+                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 12),
                   SizedBox(
                     width: double.infinity,
                     child: SegmentedButton<String>(
@@ -69,7 +74,7 @@ class SettingsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 20),
 
-            Text('GENERAL', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.1, color: cs.onSurfaceVariant)),
+            Text('TRANSFER PREFERENCES', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.1, color: cs.onSurfaceVariant)),
             const SizedBox(height: 8),
             Container(
               decoration: BoxDecoration(
@@ -122,68 +127,15 @@ class SettingsScreen extends StatelessWidget {
                   ListTile(
                     leading: const Icon(Icons.battery_saver_rounded),
                     title: const Text('Battery Optimization'),
-                    subtitle: const Text('Unrestricted background transfers'),
+                    subtitle: const Text('Allow unrestricted background transfers'),
                     trailing: FilledButton.tonal(
                       onPressed: () => _requestBatteryExemption(context),
                       child: const Text('Allow'),
                     ),
                   ),
-                  const Divider(height: 1, indent: 16, endIndent: 16),
-                  ListTile(
-                    leading: const Icon(Icons.verified_user_outlined),
-                    title: const Text('App Permissions'),
-                    subtitle: const Text('Camera, Storage & Notifications'),
-                    trailing: FilledButton.tonal(
-                      onPressed: () => _requestAllPermissions(context),
-                      child: const Text('Grant'),
-                    ),
-                  ),
                 ],
               ),
             ),
-            const SizedBox(height: 20),
-
-            Text('TRUSTED DEVICES', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.1, color: cs.onSurfaceVariant)),
-            const SizedBox(height: 8),
-            if (store.devices.isEmpty)
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
-                ),
-                child: Text('No paired devices saved.', style: TextStyle(color: cs.onSurfaceVariant)),
-              )
-            else
-              Container(
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
-                ),
-                child: Column(
-                  children: store.devices.map((d) {
-                    return ListTile(
-                      title: Text(d.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: Text('${d.ip}:${d.port} • ${d.trusted ? "Auto-Accept ON" : "Ask First"}'),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Switch(
-                            value: d.trusted,
-                            onChanged: (v) => store.setDeviceTrusted(d.id, v),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                            onPressed: () => store.removeDevice(d.id),
-                          ),
-                        ],
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
           ],
         );
       },

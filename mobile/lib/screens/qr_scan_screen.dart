@@ -1,7 +1,8 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-import 'package:permission_handler/permission_handler.dart';
 import '../services/transfer_service.dart';
+import '../widgets/app_dialog.dart';
 
 class QrScanScreen extends StatefulWidget {
   final TransferService transferService;
@@ -12,55 +13,23 @@ class QrScanScreen extends StatefulWidget {
 }
 
 class _QrScanScreenState extends State<QrScanScreen> {
-  MobileScannerController? _controller;
-  bool _permissionGranted = false;
-  bool _checkingPermission = true;
-  bool _permanentlyDenied = false;
+  late final MobileScannerController _controller;
   bool _busy = false;
   bool _torchOn = false;
-  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _initCamera();
-  }
-
-  Future<void> _initCamera() async {
-    setState(() {
-      _checkingPermission = true;
-      _error = null;
-    });
-
-    var status = await Permission.camera.status;
-    if (!status.isGranted) {
-      status = await Permission.camera.request();
-    }
-
-    if (!mounted) return;
-
-    if (status.isGranted) {
-      _controller = MobileScannerController(
-        detectionSpeed: DetectionSpeed.noDuplicates,
-        facing: CameraFacing.back,
-      );
-      setState(() {
-        _permissionGranted = true;
-        _permanentlyDenied = false;
-        _checkingPermission = false;
-      });
-    } else {
-      setState(() {
-        _permissionGranted = false;
-        _permanentlyDenied = status.isPermanentlyDenied;
-        _checkingPermission = false;
-      });
-    }
+    _controller = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
+      facing: CameraFacing.back,
+      formats: const [BarcodeFormat.qrCode],
+    );
   }
 
   @override
   void dispose() {
-    _controller?.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
@@ -69,24 +38,112 @@ class _QrScanScreenState extends State<QrScanScreen> {
     final code = capture.barcodes.firstOrNull?.rawValue;
     if (code == null || code.isEmpty) return;
 
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-
+    setState(() => _busy = true);
     try {
       final dev = await widget.transferService.pairFromQrPayload(code);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Paired with ${dev.name} (${dev.ip})')),
+      await AppDialog.success(
+        context,
+        title: 'PC Paired Successfully',
+        message: 'Connected to ${dev.name} (${dev.ip}). You can now select it in the Devices tab.',
       );
+      if (!mounted) return;
       Navigator.of(context).pop(dev);
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _error = e.toString().replaceFirst('Exception: ', '');
-      });
+      await AppDialog.error(
+        context,
+        title: 'Pairing Failed',
+        message: e.toString().replaceFirst('Exception: ', ''),
+      );
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _manualPairDialog() async {
+    final ipCtrl = TextEditingController();
+    final portCtrl = TextEditingController(text: '53317');
+    final tokenCtrl = TextEditingController();
+
+    final submitted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Manual PC Pairing', style: TextStyle(fontWeight: FontWeight.w700)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: ipCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'PC IP Address',
+                  hintText: 'e.g. 192.168.1.5',
+                  border: OutlineInputBorder(),
+                ),
+                keyboardType: TextInputType.number,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: portCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Port',
+                  border: OutlineInputBorder(),
+                ),
+                keyboardType: TextInputType.number,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: tokenCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Pair Token',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Pair')),
+        ],
+      ),
+    );
+
+    if (submitted != true || !mounted) return;
+    final ip = ipCtrl.text.trim();
+    final port = int.tryParse(portCtrl.text.trim()) ?? 53317;
+    final token = tokenCtrl.text.trim();
+    if (ip.isEmpty || token.isEmpty) {
+      await AppDialog.warning(
+        context,
+        title: 'Missing Details',
+        message: 'Please enter both the PC IP Address and Pair Token.',
+      );
+      return;
+    }
+
+    setState(() => _busy = true);
+    try {
+      final payload = jsonEncode({'ips': [ip], 'port': port, 'token': token});
+      final dev = await widget.transferService.pairFromQrPayload(payload);
+      if (!mounted) return;
+      await AppDialog.success(
+        context,
+        title: 'PC Paired Successfully',
+        message: 'Connected to ${dev.name} (${dev.ip}).',
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(dev);
+    } catch (e) {
+      if (!mounted) return;
+      await AppDialog.error(
+        context,
+        title: 'Pairing Failed',
+        message: e.toString().replaceFirst('Exception: ', ''),
+      );
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -96,129 +153,100 @@ class _QrScanScreenState extends State<QrScanScreen> {
       appBar: AppBar(
         title: const Text('Scan PC QR Code'),
         actions: [
-          if (_permissionGranted && _controller != null)
-            IconButton(
-              icon: Icon(_torchOn ? Icons.flash_on : Icons.flash_off),
-              tooltip: 'Toggle Flash',
-              onPressed: () async {
-                await _controller!.toggleTorch();
-                if (mounted) setState(() => _torchOn = !_torchOn);
-              },
-            ),
+          IconButton(
+            icon: Icon(_torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded),
+            tooltip: 'Toggle Flash',
+            onPressed: () async {
+              await _controller.toggleTorch();
+              if (mounted) setState(() => _torchOn = !_torchOn);
+            },
+          ),
+          TextButton(
+            onPressed: _busy ? null : _manualPairDialog,
+            child: const Text('Manual IP'),
+          ),
         ],
       ),
-      body: _checkingPermission
-          ? const Center(child: CircularProgressIndicator())
-          : !_permissionGranted
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(28),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.camera_alt_outlined,
-                          size: 64,
-                          color: Theme.of(context).colorScheme.primary,
-                        ),
-                        const SizedBox(height: 16),
-                        const Text(
-                          'Camera Permission Required',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'QuickDrop needs camera access to scan the pairing QR code on your PC.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
-                        ),
-                        const SizedBox(height: 20),
-                        FilledButton.icon(
-                          onPressed: _permanentlyDenied ? openAppSettings : _initCamera,
-                          icon: Icon(_permanentlyDenied ? Icons.settings : Icons.lock_open),
-                          label: Text(_permanentlyDenied ? 'Open App Settings' : 'Grant Camera Permission'),
-                        ),
-                      ],
-                    ),
+      body: Stack(
+        children: [
+          MobileScanner(
+            controller: _controller,
+            onDetect: _onDetect,
+            errorBuilder: (context, error) {
+              final detail = error.errorDetails?.message ?? error.errorCode.name;
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.error_outline_rounded, size: 48, color: Colors.redAccent),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Camera Error: $detail',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 10,
+                        children: [
+                          FilledButton(
+                            onPressed: () => _controller.start(),
+                            child: const Text('Retry Camera'),
+                          ),
+                          OutlinedButton(
+                            onPressed: _manualPairDialog,
+                            child: const Text('Manual IP Pair'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                )
-              : Stack(
-                  children: [
-                    MobileScanner(
-                      controller: _controller!,
-                      onDetect: _onDetect,
-                      errorBuilder: (context, error, child) {
-                        return Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.error_outline, size: 48, color: Colors.redAccent),
-                                const SizedBox(height: 12),
-                                Text(
-                                  'Camera error: ${error.errorCode.name}',
-                                  style: const TextStyle(fontWeight: FontWeight.w600),
-                                ),
-                                const SizedBox(height: 12),
-                                FilledButton(onPressed: _initCamera, child: const Text('Retry Camera')),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                    // Clean scanning viewfinder overlay
-                    Center(
-                      child: Container(
-                        width: 240,
-                        height: 240,
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: Theme.of(context).colorScheme.primary,
-                            width: 3,
-                          ),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                      ),
-                    ),
-                    Align(
-                      alignment: Alignment.bottomCenter,
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
-                        decoration: const BoxDecoration(
-                          color: Colors.black87,
-                          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (_busy)
-                              const Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                                  SizedBox(width: 12),
-                                  Text('Connecting to PC...', style: TextStyle(color: Colors.white)),
-                                ],
-                              )
-                            else
-                              const Text(
-                                'Point your camera at the QuickDrop PC Tray QR code',
-                                style: TextStyle(color: Colors.white70, fontSize: 13),
-                                textAlign: TextAlign.center,
-                              ),
-                            if (_error != null) ...[
-                              const SizedBox(height: 10),
-                              Text(_error!, style: const TextStyle(color: Colors.redAccent, fontSize: 13), textAlign: TextAlign.center),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
+              );
+            },
+          ),
+          Center(
+            child: Container(
+              width: 240,
+              height: 240,
+              decoration: BoxDecoration(
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.primary,
+                  width: 3,
+                ),
+                borderRadius: BorderRadius.circular(20),
+              ),
+            ),
+          ),
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+              decoration: const BoxDecoration(
+                color: Colors.black87,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              ),
+              child: _busy
+                  ? const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                        SizedBox(width: 12),
+                        Text('Connecting to PC...', style: TextStyle(color: Colors.white)),
+                      ],
+                    )
+                  : const Text(
+                      'Point your camera at the QuickDrop PC Tray QR code',
+                      style: TextStyle(color: Colors.white70, fontSize: 13),
+                      textAlign: TextAlign.center,
+                    ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

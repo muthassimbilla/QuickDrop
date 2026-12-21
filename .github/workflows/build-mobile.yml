@@ -70,6 +70,7 @@ jobs:
           org.gradle.caching=true
           org.gradle.configureondemand=true
           org.gradle.jvmargs=-Xmx4G -XX:+UseParallelGC
+          dev.steenbakker.mobile_scanner.useUnbundled=true
           EOF
 
           python3 - << 'PYEOF'
@@ -115,13 +116,13 @@ jobs:
           EOF
           fi
 
-      - name: Build Universal Phone Release APK (arm + arm64 — Skips Slow x86 Emulator ABIs)
+      - name: Build Slim 64-bit Release APK (arm64 + Unbundled MLKit — ~65% Smaller Size)
         run: |
           ERR="${{ steps.meta.outputs.err_file }}"
           APK="${{ steps.meta.outputs.apk_name }}"
           set -o pipefail
           (
-            flutter pub get &&             flutter build apk --release               --target-platform=android-arm,android-arm64               --build-name="${{ steps.meta.outputs.build_name }}"               --build-number="${{ github.run_number }}"
+            flutter pub get &&             flutter build apk --release               --target-platform=android-arm64 --split-debug-info=build/debug-info               --build-name="${{ steps.meta.outputs.build_name }}"               --build-number="${{ github.run_number }}"
           ) 2>&1 | tee "$ERR"
           cp build/app/outputs/flutter-apk/app-release.apk "$APK"
 

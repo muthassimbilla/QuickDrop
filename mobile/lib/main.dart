@@ -1,8 +1,7 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:permission_handler/permission_handler.dart';
-import 'screens/home_screen.dart';
+import 'screens/devices_screen.dart';
+import 'screens/permission_gate_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/transfers_screen.dart';
 import 'services/device_store.dart';
@@ -12,7 +11,6 @@ import 'services/transfer_service.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // Launch UI immediately (zero black screen delay!)
   runApp(const QuickDropRoot());
 }
 
@@ -41,15 +39,6 @@ class _QuickDropRootState extends State<QuickDropRoot> {
     await NotificationService.init();
     await _receiver.start();
     unawaited(_transferService.refreshOnlineStatuses());
-
-    // Prompt essential permissions cleanly on first open
-    if (Platform.isAndroid) {
-      await [
-        Permission.notification,
-        Permission.camera,
-        Permission.storage,
-      ].request();
-    }
   }
 
   ThemeMode _resolveThemeMode(String mode) {
@@ -100,7 +89,9 @@ class _QuickDropRootState extends State<QuickDropRoot> {
               elevation: 0,
             ),
           ),
-          home: MainShell(store: _store, transferService: _transferService),
+          home: PermissionGateScreen(
+            child: MainShell(store: _store, transferService: _transferService),
+          ),
         );
       },
     );
@@ -122,7 +113,7 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      HomeScreen(
+      DevicesScreen(
         store: widget.store,
         transferService: widget.transferService,
         onOpenTransfers: () => setState(() => _tab = 1),
@@ -140,7 +131,7 @@ class _MainShellState extends State<MainShell> {
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.bolt_rounded), label: 'Send'),
+          NavigationDestination(icon: Icon(Icons.devices_rounded), label: 'Devices'),
           NavigationDestination(icon: Icon(Icons.swap_vert_rounded), label: 'Transfers'),
           NavigationDestination(icon: Icon(Icons.settings_rounded), label: 'Settings'),
         ],
