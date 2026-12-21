@@ -28,7 +28,6 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
           channel: 'stable'
           cache: true
 
@@ -82,13 +81,14 @@ jobs:
                   continue
               s = p.read_text()
               s = re.sub(r'minSdk\s*=?\s*flutter\.minSdkVersion', 'minSdk = 26' if name.endswith('.kts') else 'minSdkVersion 26', s)
+              s = re.sub(r'compileSdk\s*=?\s*flutter\.compileSdkVersion', 'compileSdk = 35' if name.endswith('.kts') else 'compileSdkVersion 35', s)
               if 'coreLibraryDesugaringEnabled' not in s:
                   if name.endswith('.kts'):
                       s = s.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true')
-                      s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")\n}\n'
+                      s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
                   else:
                       s = s.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true')
-                      s += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.0.4"\n}\n'
+                      s += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
               p.write_text(s)
           PYEOF
 
