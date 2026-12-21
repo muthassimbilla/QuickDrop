@@ -95,29 +95,13 @@ jobs:
           if root_kts.exists():
               ks = root_kts.read_text()
               if 'plugins.withId("com.android.library")' not in ks:
-                  ks += '
-subprojects {
-    plugins.withId("com.android.library") {
-        extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
-            compileSdk = 36
-        }
-    }
-}
-'
+                  ks += '\nsubprojects {\n    plugins.withId("com.android.library") {\n        extensions.configure<com.android.build.gradle.LibraryExtension>("android") {\n            compileSdk = 36\n        }\n    }\n}\n'
                   root_kts.write_text(ks)
           root_groovy = Path("android/build.gradle")
           if root_groovy.exists():
               gs = root_groovy.read_text()
               if 'plugins.withId("com.android.library")' not in gs:
-                  gs += '
-subprojects {
-    plugins.withId("com.android.library") {
-        android {
-            compileSdk 36
-        }
-    }
-}
-'
+                  gs += '\nsubprojects {\n    plugins.withId("com.android.library") {\n        android {\n            compileSdk 36\n        }\n    }\n}\n'
                   root_groovy.write_text(gs)
           PYEOF
 
