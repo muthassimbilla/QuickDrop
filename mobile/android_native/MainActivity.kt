@@ -117,7 +117,7 @@ class MainActivity : FlutterActivity() {
                     if (!queried.isNullOrBlank()) fileName = queried
                 }
             }
-            val safeName = fileName.replace(Regex("[\\/:*?"<>|]"), "_")
+            val safeName = fileName.replace(Regex("[^a-zA-Z0-9._ -]"), "_")
             val outDir = File(cacheDir, "shared_in")
             if (!outDir.exists()) outDir.mkdirs()
             val outFile = File(outDir, safeName)
