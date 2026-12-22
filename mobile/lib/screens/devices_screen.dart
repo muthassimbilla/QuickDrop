@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/models.dart';
 import '../services/device_store.dart';
+import '../services/native_bridge.dart';
 import '../services/transfer_service.dart';
 import '../widgets/app_dialog.dart';
 import 'qr_scan_screen.dart';
@@ -62,18 +64,31 @@ class _DevicesScreenState extends State<DevicesScreen> {
     }
   }
 
-  Future<bool> _ensureDeviceSelected() async {
-    if (_activeDevice != null) return true;
-    await AppDialog.warning(
-      context,
-      title: 'No Device Selected',
-      message: 'Pair and select a PC from the Devices list first by tapping "Scan QR".',
-    );
-    return false;
+  Future<bool> _ensureDeviceReady() async {
+    final dev = _activeDevice;
+    if (dev == null) {
+      await AppDialog.warning(
+        context,
+        title: 'No Device Selected',
+        message: 'Pair and select a PC from the Devices list first by tapping "Scan QR".',
+      );
+      return false;
+    }
+    if (dev.needsRepair) {
+      final rescan = await AppDialog.confirm(
+        context,
+        title: 'Re-Pair Required',
+        message: '${dev.name} is reachable, but its pairing session expired. Scan the PC QR code again to reconnect.',
+        confirmLabel: 'Scan QR',
+      );
+      if (rescan) await _scanQr();
+      return false;
+    }
+    return true;
   }
 
   Future<void> _sendFiles({FileType type = FileType.any}) async {
-    if (!await _ensureDeviceSelected()) return;
+    if (!await _ensureDeviceReady()) return;
     final dev = _activeDevice!;
     final res = await FilePicker.platform.pickFiles(allowMultiple: true, type: type);
     if (res == null || res.files.isEmpty) return;
@@ -91,7 +106,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
   }
 
   Future<void> _sendFolder() async {
-    if (!await _ensureDeviceSelected()) return;
+    if (!await _ensureDeviceReady()) return;
     final dev = _activeDevice!;
     final dirPath = await FilePicker.platform.getDirectoryPath();
     if (dirPath == null) return;
@@ -117,9 +132,94 @@ class _DevicesScreenState extends State<DevicesScreen> {
     widget.onOpenTransfers();
   }
 
+  Future<bool> _confirmClipboardDialog({
+    required SavedDevice dev,
+    Uint8List? imageBytes,
+    String? text,
+  }) async {
+    final res = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        icon: Icon(
+          imageBytes != null ? Icons.image_rounded : Icons.content_paste_go_rounded,
+          size: 34,
+          color: Theme.of(ctx).colorScheme.primary,
+        ),
+        title: Text(
+          imageBytes != null ? 'Send Clipboard Image?' : 'Send Clipboard Text?',
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Target: ${dev.name}', style: TextStyle(fontSize: 12.5, color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
+              const SizedBox(height: 12),
+              if (imageBytes != null)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Image.memory(imageBytes, height: 160, fit: BoxFit.contain),
+                )
+              else
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    (text ?? '').length > 220 ? '${text!.substring(0, 220)}...' : (text ?? ''),
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          const SizedBox(width: 8),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Send Now')),
+        ],
+      ),
+    );
+    return res == true;
+  }
+
   Future<void> _sendClipboard() async {
-    if (!await _ensureDeviceSelected()) return;
+    if (!await _ensureDeviceReady()) return;
     final dev = _activeDevice!;
+
+    // 1. Check Clipboard Image first
+    final imgBytes = await NativeBridge.getClipboardImage();
+    if (imgBytes != null && imgBytes.isNotEmpty) {
+      if (widget.store.settings.confirmBeforeClipboardSend) {
+        if (!mounted) return;
+        final ok = await _confirmClipboardDialog(dev: dev, imageBytes: imgBytes);
+        if (!ok) return;
+      }
+      try {
+        final copied = await widget.transferService.sendClipboardImage(dev, imgBytes);
+        if (!mounted) return;
+        await AppDialog.success(
+          context,
+          title: 'Clipboard Image Sent',
+          message: copied
+              ? 'Image sent & auto-copied to ${dev.name} clipboard!'
+              : 'Image delivered to ${dev.name}.',
+        );
+      } catch (e) {
+        if (!mounted) return;
+        await AppDialog.error(context, title: 'Send Failed', message: e.toString().replaceFirst('Exception: ', ''));
+      }
+      return;
+    }
+
+    // 2. Fallback to Clipboard Text
     final clip = await Clipboard.getData(Clipboard.kTextPlain);
     final text = clip?.text?.trim() ?? '';
     if (text.isEmpty) {
@@ -127,10 +227,17 @@ class _DevicesScreenState extends State<DevicesScreen> {
       await AppDialog.warning(
         context,
         title: 'Clipboard Empty',
-        message: 'Copy some text on your phone first before sending your clipboard.',
+        message: 'Copy text or an image on your phone first before sending your clipboard.',
       );
       return;
     }
+
+    if (widget.store.settings.confirmBeforeClipboardSend) {
+      if (!mounted) return;
+      final ok = await _confirmClipboardDialog(dev: dev, text: text);
+      if (!ok) return;
+    }
+
     try {
       final copied = await widget.transferService.sendText(dev, text);
       if (!mounted) return;
@@ -138,28 +245,24 @@ class _DevicesScreenState extends State<DevicesScreen> {
         context,
         title: 'Clipboard Sent',
         message: copied
-            ? 'Text sent and auto-copied to ${dev.name} clipboard!'
+            ? 'Text sent & auto-copied to ${dev.name} clipboard!'
             : 'Text delivered to ${dev.name}.',
       );
     } catch (e) {
       if (!mounted) return;
-      await AppDialog.error(
-        context,
-        title: 'Send Failed',
-        message: e.toString().replaceFirst('Exception: ', ''),
-      );
+      await AppDialog.error(context, title: 'Send Failed', message: e.toString().replaceFirst('Exception: ', ''));
     }
   }
 
   Future<void> _sendCustomText() async {
-    if (!await _ensureDeviceSelected()) return;
+    if (!await _ensureDeviceReady()) return;
     final dev = _activeDevice!;
     final ctrl = TextEditingController();
     final sentText = await showDialog<String>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title: Text('Send Text to ${dev.name}', style: const TextStyle(fontWeight: FontWeight.w700)),
         content: TextField(
           controller: ctrl,
@@ -184,16 +287,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
         context,
         title: 'Text Sent',
         message: copied
-            ? 'Sent and auto-copied to ${dev.name} clipboard!'
+            ? 'Sent & auto-copied to ${dev.name} clipboard!'
             : 'Text delivered to ${dev.name}.',
       );
     } catch (e) {
       if (!mounted) return;
-      await AppDialog.error(
-        context,
-        title: 'Send Failed',
-        message: e.toString().replaceFirst('Exception: ', ''),
-      );
+      await AppDialog.error(context, title: 'Send Failed', message: e.toString().replaceFirst('Exception: ', ''));
     }
   }
 
@@ -208,14 +307,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
     if (!ok) return;
     await widget.store.removeDevice(d.id);
     if (mounted) {
-      if (_selected?.id == d.id) {
-        setState(() => _selected = null);
-      }
-      await AppDialog.success(
-        context,
-        title: 'Device Removed',
-        message: '${d.name} has been removed.',
-      );
+      if (_selected?.id == d.id) setState(() => _selected = null);
+      await AppDialog.success(context, title: 'Device Removed', message: '${d.name} has been removed.');
     }
   }
 
@@ -231,12 +324,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
         return RefreshIndicator(
           onRefresh: widget.transferService.refreshOnlineStatuses,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
             children: [
-              // Pending Manual Transfer Approvals
               if (widget.store.pendingApprovals.isNotEmpty) ...[
                 ...widget.store.pendingApprovals.map((a) => Card(
                       color: cs.tertiaryContainer,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
                       margin: const EdgeInsets.only(bottom: 12),
                       child: Padding(
                         padding: const EdgeInsets.all(16),
@@ -264,15 +357,15 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     )),
               ],
 
-              // Hero Pair New PC Card
+              // Expressive Hero Pair Card
               Container(
-                padding: const EdgeInsets.all(18),
+                padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(26),
                   gradient: LinearGradient(
                     colors: isDark
                         ? [const Color(0xFF0369A1), const Color(0xFF0C4A6E)]
-                        : [const Color(0xFF0284C7), const Color(0xFF0369A1)],
+                        : [const Color(0xFF0284C7), const Color(0xFF06B6D4)],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
@@ -280,10 +373,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 child: Row(
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.all(13),
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(14),
+                        color: Colors.white.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(18),
                       ),
                       child: const Icon(Icons.qr_code_scanner_rounded, color: Colors.white, size: 28),
                     ),
@@ -294,7 +387,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                         children: [
                           Text(
                             'Pair New PC',
-                            style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
+                            style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
                           ),
                           SizedBox(height: 3),
                           Text(
@@ -310,33 +403,25 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       style: FilledButton.styleFrom(
                         backgroundColor: Colors.white,
                         foregroundColor: const Color(0xFF0369A1),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                       ),
-                      child: const Text('Scan QR', style: TextStyle(fontWeight: FontWeight.w700)),
+                      child: const Text('Scan QR', style: TextStyle(fontWeight: FontWeight.w800)),
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 22),
 
-              // Paired Devices List (Select Device Here)
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
                     'SELECT DEVICE',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.1,
-                      color: cs.onSurfaceVariant,
-                    ),
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, letterSpacing: 1.1, color: cs.onSurfaceVariant),
                   ),
                   if (widget.store.devices.isNotEmpty)
-                    Text(
-                      'Tap a device to use it',
-                      style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
-                    ),
+                    Text('Tap to select', style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant)),
                 ],
               ),
               const SizedBox(height: 10),
@@ -346,8 +431,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
                   padding: const EdgeInsets.all(18),
                   decoration: BoxDecoration(
                     color: cs.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.55)),
                   ),
                   child: Row(
                     children: [
@@ -365,21 +450,28 @@ class _DevicesScreenState extends State<DevicesScreen> {
               else
                 ...widget.store.devices.map((d) {
                   final selected = active?.id == d.id;
+                  final statusColor = d.needsRepair
+                      ? Colors.amber.shade700
+                      : (d.isOnline ? Colors.green : Colors.grey);
+                  final statusLabel = d.needsRepair
+                      ? 'Re-Pair'
+                      : (d.isOnline ? 'Online' : 'Offline');
+
                   return Container(
                     margin: const EdgeInsets.only(bottom: 10),
                     decoration: BoxDecoration(
                       color: selected ? cs.primaryContainer.withValues(alpha: 0.35) : cs.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(22),
                       border: Border.all(
-                        color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.6),
+                        color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.55),
                         width: selected ? 2 : 1,
                       ),
                     ),
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(22),
                       onTap: () => setState(() => _selected = d),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
                         child: Column(
                           children: [
                             Row(
@@ -417,7 +509,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                   decoration: BoxDecoration(
-                                    color: (d.isOnline ? Colors.green : Colors.grey).withValues(alpha: 0.14),
+                                    color: statusColor.withValues(alpha: 0.14),
                                     borderRadius: BorderRadius.circular(20),
                                   ),
                                   child: Row(
@@ -426,19 +518,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
                                       Container(
                                         width: 7,
                                         height: 7,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: d.isOnline ? Colors.green : Colors.grey,
-                                        ),
+                                        decoration: BoxDecoration(shape: BoxShape.circle, color: statusColor),
                                       ),
                                       const SizedBox(width: 5),
                                       Text(
-                                        d.isOnline ? 'Online' : 'Offline',
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: d.isOnline ? Colors.green : cs.onSurfaceVariant,
-                                        ),
+                                        statusLabel,
+                                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: statusColor),
                                       ),
                                     ],
                                   ),
@@ -459,7 +544,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                                       const SizedBox(width: 4),
                                       Text(
                                         d.trusted ? 'Auto-Accept ON' : 'Ask First',
-                                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                                       ),
                                     ],
                                   ),
@@ -481,12 +566,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
               const SizedBox(height: 20),
               Text(
                 active != null ? 'ACTIONS FOR ${active.name.toUpperCase()}' : 'DEVICE ACTIONS',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.1,
-                  color: cs.onSurfaceVariant,
-                ),
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, letterSpacing: 1.1, color: cs.onSurfaceVariant),
               ),
               const SizedBox(height: 10),
 
@@ -496,7 +576,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 physics: const NeverScrollableScrollPhysics(),
                 crossAxisSpacing: 12,
                 mainAxisSpacing: 12,
-                childAspectRatio: 1.5,
+                childAspectRatio: 1.48,
                 children: [
                   _ActionTile(
                     icon: Icons.photo_library_rounded,
@@ -513,7 +593,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                   _ActionTile(
                     icon: Icons.folder_rounded,
                     label: 'Whole Folder',
-                    tint: Colors.amber,
+                    tint: Colors.amber.shade700,
                     onTap: _sendFolder,
                   ),
                   _ActionTile(
@@ -530,10 +610,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 child: FilledButton.tonalIcon(
                   onPressed: _sendCustomText,
                   icon: const Icon(Icons.text_fields_rounded),
-                  label: const Text('Type & Send Text (Auto-Copy on PC)'),
+                  label: const Text('Type & Send Text (Auto-Copy on PC)', style: TextStyle(fontWeight: FontWeight.w600)),
                   style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                   ),
                 ),
               ),
@@ -563,31 +643,31 @@ class _ActionTile extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Material(
       color: cs.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(22),
       child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(22),
         onTap: onTap,
         child: Container(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.55)),
           ),
           padding: const EdgeInsets.all(14),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Container(
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.all(11),
                 decoration: BoxDecoration(
                   color: tint.withValues(alpha: 0.14),
-                  shape: BoxShape.circle,
+                  borderRadius: BorderRadius.circular(16),
                 ),
                 child: Icon(icon, size: 24, color: tint),
               ),
               const SizedBox(height: 10),
               Text(
                 label,
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),

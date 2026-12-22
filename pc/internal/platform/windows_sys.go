@@ -122,24 +122,91 @@ func SetContextMenu(enable bool) error {
 	return nil
 }
 
-// ShowNotification displays a native Windows Toast notification without spawning a console window.
+// ShowNotification displays a native Windows 10/11 notification (Toast with NotifyIcon fallback) without a console window.
 func ShowNotification(title, message string) {
-	safeTitle := strings.ReplaceAll(title, "'", "")
-	safeMsg := strings.ReplaceAll(message, "'", "")
+	safeTitle := strings.ReplaceAll(strings.ReplaceAll(title, "'", ""), "`", "")
+	safeMsg := strings.ReplaceAll(strings.ReplaceAll(message, "'", ""), "`", "")
 	ps := fmt.Sprintf(`
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
-$template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
-$nodes = $template.GetElementsByTagName("text")
-$nodes.Item(0).AppendChild($template.CreateTextNode('%s')) > $null
-$nodes.Item(1).AppendChild($template.CreateTextNode('%s')) > $null
-$toast = [Windows.UI.Notifications.ToastNotification]::new($template)
-$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('QuickDrop LAN')
-$notifier.Show($toast)
+try {
+  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -AssemblyName System.Drawing
+  $n = New-Object System.Windows.Forms.NotifyIcon
+  $exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+  $n.Icon = [System.Drawing.SystemIcons]::Information
+  $n.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+  $n.BalloonTipTitle = '%s'
+  $n.BalloonTipText = '%s'
+  $n.Visible = $true
+  $n.ShowBalloonTip(4500)
+  Start-Sleep -Milliseconds 4800
+  $n.Dispose()
+} catch {}
 `, safeTitle, safeMsg)
 
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 	_ = cmd.Start()
+}
+
+// IsWindowsDarkMode returns true when Windows 10/11 Apps theme is set to Dark mode.
+func IsWindowsDarkMode() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	val, _, err := k.GetIntegerValue("AppsUseLightTheme")
+	if err != nil {
+		return false
+	}
+	return val == 0
+}
+
+// ReadClipboardImage extracts a PNG image from the Windows clipboard if one is present.
+func ReadClipboardImage() ([]byte, error) {
+	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("qd_clip_read_%d.png", os.Getpid()))
+	_ = os.Remove(tmpFile)
+	ps := fmt.Sprintf(`
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+if ([System.Windows.Forms.Clipboard]::ContainsImage()) {
+  $img = [System.Windows.Forms.Clipboard]::GetImage()
+  if ($img -ne $null) {
+    $img.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png)
+    $img.Dispose()
+  }
+}
+`, strings.ReplaceAll(tmpFile, "'", "''"))
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(tmpFile)
+	_ = os.Remove(tmpFile)
+	if err != nil {
+		return nil, nil
+	}
+	return data, nil
+}
+
+// WriteClipboardImage writes PNG/JPEG image bytes into the Windows clipboard.
+func WriteClipboardImage(imgBytes []byte) error {
+	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("qd_clip_write_%d.png", os.Getpid()))
+	if err := os.WriteFile(tmpFile, imgBytes, 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(tmpFile)
+	ps := fmt.Sprintf(`
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$img = [System.Drawing.Image]::FromFile('%s')
+[System.Windows.Forms.Clipboard]::SetImage($img)
+$img.Dispose()
+`, strings.ReplaceAll(tmpFile, "'", "''"))
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
+	return cmd.Run()
 }
 
 // FixWindowsFirewall prompts UAC once to allow QuickDrop TCP & UDP ports through Windows Defender Firewall.

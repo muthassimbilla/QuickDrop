@@ -76,10 +76,29 @@ class DeviceStore extends ChangeNotifier {
     await _saveDevices();
   }
 
-  void setOnlineStatus(String id, bool online) {
+  Future<void> updateDeviceEndpoint(String id, String newIp, int newPort) async {
     final idx = devices.indexWhere((d) => d.id == id);
-    if (idx >= 0 && devices[idx].isOnline != online) {
+    if (idx < 0) return;
+    final d = devices[idx];
+    final changed = d.ip != newIp || d.port != newPort;
+    final becameOnline = !d.isOnline;
+    if (changed) {
+      d.ip = newIp;
+      d.port = newPort;
+    }
+    d.isOnline = true;
+    if (changed) {
+      await _saveDevices();
+    } else if (becameOnline) {
+      notifyListeners();
+    }
+  }
+
+  void setOnlineStatus(String id, bool online, {bool needsRepair = false}) {
+    final idx = devices.indexWhere((d) => d.id == id);
+    if (idx >= 0 && (devices[idx].isOnline != online || devices[idx].needsRepair != needsRepair)) {
       devices[idx].isOnline = online;
+      devices[idx].needsRepair = needsRepair;
       notifyListeners();
     }
   }

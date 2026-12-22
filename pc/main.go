@@ -17,7 +17,7 @@ import (
 )
 
 // AppVersion is injected during GitHub Actions build via -ldflags.
-var AppVersion = "v1.1.0"
+var AppVersion = "v1.2.0"
 
 func main() {
 	cfg, err := config.Load()
@@ -48,6 +48,14 @@ func main() {
 				bytes.NewReader(payload),
 			)
 		}(os.Args[2])
+	}
+
+	// Apply default-ON Windows Startup & Explorer Right-Click integration automatically
+	if c.StartWithWindows {
+		_ = platform.SetStartup(true)
+	}
+	if c.ContextMenu {
+		_ = platform.SetContextMenu(true)
 	}
 
 	if err := storage.EnsureFolderStructure(c.SaveDir); err != nil {

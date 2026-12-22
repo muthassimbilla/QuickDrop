@@ -126,7 +126,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
 
     setState(() => _busy = true);
     try {
-      final payload = jsonEncode({'ips': [ip], 'port': port, 'token': token});
+      final payload = jsonEncode({'app': 'QuickDropLAN', 'ips': [ip], 'port': port, 'pair_token': token});
       final dev = await widget.transferService.pairFromQrPayload(payload);
       if (!mounted) return;
       await AppDialog.success(

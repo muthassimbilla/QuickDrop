@@ -2,11 +2,12 @@ class SavedDevice {
   final String id;
   final String name;
   final String deviceType; // "pc" or "phone"
-  final String ip;
-  final int port;
+  String ip;
+  int port;
   final String authToken;
   bool trusted; // Per-device Auto-Accept toggle
   bool isOnline;
+  bool needsRepair;
 
   SavedDevice({
     required this.id,
@@ -17,6 +18,7 @@ class SavedDevice {
     required this.authToken,
     this.trusted = true,
     this.isOnline = false,
+    this.needsRepair = false,
   });
 
   String get baseUrl => 'http://$ip:$port';
@@ -112,6 +114,7 @@ class AppSettings {
   bool autoCopyText;
   bool autoOrganize;
   bool keepAwake;
+  bool confirmBeforeClipboardSend;
   String duplicatePolicy; // "auto_rename", "overwrite", "skip"
   String themeMode; // "system", "light", "dark"
 
@@ -122,6 +125,7 @@ class AppSettings {
     this.autoCopyText = true,
     this.autoOrganize = true,
     this.keepAwake = true,
+    this.confirmBeforeClipboardSend = true,
     this.duplicatePolicy = 'auto_rename',
     this.themeMode = 'system',
   });
@@ -133,6 +137,7 @@ class AppSettings {
         'auto_copy_text': autoCopyText,
         'auto_organize': autoOrganize,
         'keep_awake': keepAwake,
+        'confirm_before_clipboard_send': confirmBeforeClipboardSend,
         'duplicate_policy': duplicatePolicy,
         'theme_mode': themeMode,
       };
@@ -144,6 +149,7 @@ class AppSettings {
         autoCopyText: j['auto_copy_text'] ?? true,
         autoOrganize: j['auto_organize'] ?? true,
         keepAwake: j['keep_awake'] ?? true,
+        confirmBeforeClipboardSend: j['confirm_before_clipboard_send'] ?? true,
         duplicatePolicy: j['duplicate_policy'] ?? 'auto_rename',
         themeMode: j['theme_mode'] ?? 'system',
       );

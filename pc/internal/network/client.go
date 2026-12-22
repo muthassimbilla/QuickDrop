@@ -259,3 +259,36 @@ func (s *Server) sendSingleFile(deviceID, filePath, relPath string, isFolder boo
 	}
 	return nil
 }
+
+func (s *Server) SendClipboardImageToDevice(deviceID string, imgBytes []byte) error {
+	c := s.cfg.Get()
+	dev, ok := c.TrustedDevices[deviceID]
+	if !ok {
+		return fmt.Errorf("device not found in saved devices")
+	}
+	baseURL, _ := s.discovery.ResolvePeerAddr(dev.ID, dev.LastIP, dev.LastPort)
+	if baseURL == "" {
+		return fmt.Errorf("target device %s is offline", dev.Name)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/clipboard-image", bytes.NewReader(imgBytes))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "image/png")
+	req.Header.Set("X-Device-ID", c.DeviceID)
+	req.Header.Set("X-Auth-Token", dev.Token)
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to reach %s: %w", dev.Name, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("receiver rejected clipboard image (%d): %s", resp.StatusCode, string(raw))
+	}
+	return nil
+}

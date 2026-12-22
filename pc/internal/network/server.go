@@ -1,8 +1,10 @@
 package network
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -85,6 +87,7 @@ func (s *Server) Start() error {
 
 	// Text Auto-Clipboard
 	mux.HandleFunc("/api/text", s.handleReceiveText)
+	mux.HandleFunc("/api/clipboard-image", s.handleReceiveClipboardImage)
 
 	// Crash-Proof Resumable Upload API
 	mux.HandleFunc("/api/upload/init", s.handleUploadInit)
@@ -107,6 +110,10 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/local/api/device/remove", s.handleLocalRemoveDevice)
 	mux.HandleFunc("/local/api/send-path", s.handleLocalSendPath)
 	mux.HandleFunc("/local/api/send-text", s.handleLocalSendText)
+	mux.HandleFunc("/local/api/send-uploaded", s.handleLocalSendUploaded)
+	mux.HandleFunc("/local/api/clipboard-preview", s.handleLocalClipboardPreview)
+	mux.HandleFunc("/local/api/send-clipboard", s.handleLocalSendClipboard)
+	mux.HandleFunc("/local/api/theme", s.handleLocalTheme)
 	mux.HandleFunc("/local/api/quick-send", s.handleLocalQuickSendTrigger)
 	mux.HandleFunc("/local/api/approval", s.handleLocalApprovalDecision)
 	mux.HandleFunc("/local/api/fix-firewall", s.handleLocalFixFirewall)
@@ -166,8 +173,10 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	c := s.cfg.Get()
+	_, paired, _ := s.authorize(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "online",
+		"paired":      paired,
 		"device_id":   c.DeviceID,
 		"device_name": c.DeviceName,
 		"device_type": "pc",
@@ -216,7 +225,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		DeviceType: req.DeviceType,
 		Token:      c.PairToken,
 		Trusted:    true,
-		LastIP:     r.RemoteAddr,
+		LastIP:     stripHostPort(r.RemoteAddr),
 		LastPort:   req.Port,
 	}
 	if err := s.cfg.UpsertDevice(dev); err != nil {
@@ -755,7 +764,7 @@ func (s *Server) handleLocalQuickSendTrigger(w http.ResponseWriter, r *http.Requ
 	}
 	port := s.cfg.Get().Port
 	targetURL := fmt.Sprintf("http://127.0.0.1:%d/local/send?path=%s", port, url.QueryEscape(req.Path))
-	_ = platform.OpenCompactPopup(targetURL, 480, 520)
+	_ = platform.OpenCompactPopup(targetURL, 920, 560)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "opened"})
 }
 
@@ -819,69 +828,476 @@ const sendHTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>QuickDrop — Send to Device</title>
+<title>QuickDrop LAN — Send to Device</title>
 <style>
-  body { margin:0; font-family:'Segoe UI',system-ui,sans-serif; background:#0f172a; color:#f1f5f9; padding:20px; }
-  h2 { margin:0 0 14px; font-size:18px; }
-  .card { background:#1e293b; border:1px solid #334155; border-radius:12px; padding:16px; margin-bottom:14px; }
-  label { display:block; font-size:12px; color:#94a3b8; margin-bottom:6px; text-transform:uppercase; }
-  select, input[type=text], textarea { width:100%; box-sizing:border-box; background:#0f172a; border:1px solid #475569; color:#f8fafc; border-radius:8px; padding:9px 10px; font-size:13px; margin-bottom:12px; }
-  button { background:#0ea5e9; color:#fff; border:none; border-radius:8px; padding:9px 16px; font-size:13px; font-weight:600; cursor:pointer; width:100%; }
-  #status { margin-top:10px; font-size:13px; color:#38bdf8; }
+  :root {
+    --bg: #f3f3f3;
+    --surface: #ffffff;
+    --surface-2: #f9f9f9;
+    --border: rgba(0, 0, 0, 0.08);
+    --text: #1b1b1b;
+    --muted: #5f6368;
+    --accent: #0067c0;
+    --accent-hover: #005a9e;
+    --accent-soft: rgba(0, 103, 192, 0.10);
+    --success: #107c10;
+    --danger: #c42b1c;
+    --shadow: 0 2px 10px rgba(0,0,0,0.06);
+  }
+  html.dark {
+    --bg: #202020;
+    --surface: #2b2b2b;
+    --surface-2: #323232;
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #f3f3f3;
+    --muted: #a6a6a6;
+    --accent: #60cdff;
+    --accent-hover: #4cc2ff;
+    --accent-soft: rgba(96, 205, 255, 0.14);
+    --success: #6ccb5f;
+    --danger: #ff99a4;
+    --shadow: 0 4px 16px rgba(0,0,0,0.35);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 18px 22px;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-badge {
+    width: 32px; height: 32px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #0284c7, #06b6d4);
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-weight: 800; font-size: 16px;
+  }
+  .brand h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .brand span { font-size: 12px; color: var(--muted); }
+  .grid {
+    display: grid;
+    grid-template-columns: 320px 1fr;
+    gap: 16px;
+    flex: 1;
+    min-height: 0;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-height: 0;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 15px;
+    box-shadow: var(--shadow);
+  }
+  .card-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  select, input[type=text], textarea {
+    width: 100%;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 9px 11px;
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+  }
+  select:focus, input[type=text]:focus, textarea:focus {
+    border-color: var(--accent);
+  }
+  .btn {
+    background: var(--accent);
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 14px;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.15s;
+  }
+  html.dark .btn { color: #0b1120; }
+  .btn:hover { opacity: 0.92; }
+  .btn.secondary {
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+  .btn-row { display: flex; gap: 8px; margin-top: 10px; }
+  .dropzone {
+    border: 2px dashed var(--border);
+    border-radius: 12px;
+    padding: 20px 14px;
+    text-align: center;
+    background: var(--surface-2);
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .dropzone.over {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .dropzone strong { display: block; font-size: 14px; margin-bottom: 4px; }
+  .dropzone span { font-size: 12px; color: var(--muted); }
+  .file-list {
+    margin-top: 10px;
+    max-height: 92px;
+    overflow-y: auto;
+    font-size: 12.5px;
+  }
+  .file-chip {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 5px 8px; border-radius: 6px; background: var(--surface-2); margin-bottom: 4px;
+  }
+  .progress-wrap {
+    margin-top: 10px;
+    display: none;
+  }
+  .bar-bg {
+    height: 7px; border-radius: 6px; background: var(--surface-2); overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%; width: 0%; background: var(--accent); transition: width 0.2s;
+  }
+  .progress-meta {
+    display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 5px;
+  }
+  /* Windows 11 Modal Popup */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+    display: none; align-items: center; justify-content: center; z-index: 999;
+  }
+  .modal-backdrop.show { display: flex; }
+  .modal {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    width: 390px;
+    max-width: 92vw;
+    padding: 20px;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.32);
+    text-align: center;
+  }
+  .modal h3 { margin: 0 0 8px; font-size: 16px; }
+  .modal p { margin: 0 0 14px; font-size: 13px; color: var(--muted); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .modal img { max-width: 100%; max-height: 160px; border-radius: 8px; margin-bottom: 12px; border: 1px solid var(--border); }
+  .modal-actions { display: flex; justify-content: center; gap: 10px; }
+  .modal-actions .btn { min-width: 96px; }
 </style>
 </head>
 <body>
-  <h2>Send via QuickDrop</h2>
-  <div class="card">
-    <label>Target Paired Device</label>
-    <select id="device"></select>
-    <label>File or Folder Path on PC</label>
-    <input id="path" type="text" placeholder="C:\Users\...\file.mp4 or folder path">
-    <button onclick="sendPath()">Send File / Folder</button>
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-badge">⚡</div>
+      <div>
+        <h1>QuickDrop LAN</h1>
+        <span>Windows 11 Ultra-Fast Transfer</span>
+      </div>
+    </div>
+    <button class="btn secondary" onclick="loadDevices()">Refresh Devices</button>
   </div>
-  <div class="card">
-    <label>Send Text (Auto-Copy on Receiver)</label>
-    <textarea id="text" rows="3" placeholder="Paste link, note, or text..."></textarea>
-    <button onclick="sendText()">Send Text</button>
+
+  <div class="grid">
+    <div class="col">
+      <div class="card">
+        <div class="card-title">Target Device</div>
+        <select id="device"></select>
+        <div class="btn-row">
+          <button class="btn" style="flex:1" onclick="previewAndSendClipboard()">Send Clipboard (Image / Text)</button>
+        </div>
+      </div>
+
+      <div class="card" style="flex:1; display:flex; flex-direction:column;">
+        <div class="card-title">Send Text (Auto-Copy)</div>
+        <textarea id="text" style="flex:1; resize:none;" placeholder="Type or paste a link or note to auto-copy on your phone..."></textarea>
+        <div class="btn-row">
+          <button class="btn" style="flex:1" onclick="sendText()">Send Text</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card" style="flex:1; display:flex; flex-direction:column;">
+        <div class="card-title">
+          <span>Send Multiple Files</span>
+          <span id="fileCount" style="font-weight:500;">0 selected</span>
+        </div>
+        <div id="dropzone" class="dropzone" onclick="document.getElementById('fileInput').click()">
+          <strong>Drop files here or click to browse</strong>
+          <span>Supports multiple photos, videos, ZIPs, documents & APKs at once</span>
+          <input id="fileInput" type="file" multiple style="display:none">
+        </div>
+        <div id="fileList" class="file-list"></div>
+        <div id="progressWrap" class="progress-wrap">
+          <div class="bar-bg"><div id="barFill" class="bar-fill"></div></div>
+          <div class="progress-meta">
+            <span id="progLabel">Preparing...</span>
+            <span id="progPct">0%</span>
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top:auto;">
+          <button class="btn" style="flex:1" onclick="sendSelectedFiles()">Send Selected Files</button>
+          <button class="btn secondary" onclick="clearFiles()">Clear</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Or Send Folder / Direct Path</div>
+        <div style="display:flex; gap:8px;">
+          <input id="path" type="text" placeholder="C:\Users\...\Folder or File path">
+          <button class="btn" style="white-space:nowrap;" onclick="sendPath()">Send Path</button>
+        </div>
+      </div>
+    </div>
   </div>
-  <div id="status"></div>
+
+  <!-- Modal Popup -->
+  <div id="modalBg" class="modal-backdrop">
+    <div class="modal">
+      <h3 id="modalTitle">Notice</h3>
+      <img id="modalImg" style="display:none;" alt="Clipboard preview">
+      <p id="modalMsg"></p>
+      <div id="modalActions" class="modal-actions"></div>
+    </div>
+  </div>
+
 <script>
+let selectedFiles = [];
+
+// Sync Windows 11 Light / Dark theme automatically
+async function syncTheme() {
+  try {
+    const r = await fetch('/local/api/theme');
+    const d = await r.json();
+    document.documentElement.classList.toggle('dark', !!d.dark);
+  } catch {
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      document.documentElement.classList.add('dark');
+    }
+  }
+}
+
+function showPopup(title, message, options = {}) {
+  return new Promise(resolve => {
+    const bg = document.getElementById('modalBg');
+    const img = document.getElementById('modalImg');
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalMsg').textContent = message;
+    if (options.imgUri) {
+      img.src = options.imgUri;
+      img.style.display = 'block';
+    } else {
+      img.style.display = 'none';
+    }
+    const actions = document.getElementById('modalActions');
+    actions.innerHTML = '';
+    if (options.confirm) {
+      const cBtn = document.createElement('button');
+      cBtn.className = 'btn secondary';
+      cBtn.textContent = 'Cancel';
+      cBtn.onclick = () => { bg.classList.remove('show'); resolve(false); };
+      const okBtn = document.createElement('button');
+      okBtn.className = 'btn';
+      okBtn.textContent = options.confirmLabel || 'Send';
+      okBtn.onclick = () => { bg.classList.remove('show'); resolve(true); };
+      actions.appendChild(cBtn);
+      actions.appendChild(okBtn);
+    } else {
+      const okBtn = document.createElement('button');
+      okBtn.className = 'btn';
+      okBtn.textContent = 'OK';
+      okBtn.onclick = () => { bg.classList.remove('show'); resolve(true); };
+      actions.appendChild(okBtn);
+    }
+    bg.classList.add('show');
+  });
+}
+
 const params = new URLSearchParams(window.location.search);
 if (params.get('path')) document.getElementById('path').value = params.get('path');
 
 async function loadDevices() {
-  const res = await fetch('/local/api/state');
-  const data = await res.json();
-  const sel = document.getElementById('device');
-  if (!data.devices.length) {
-    sel.innerHTML = '<option value="">No paired devices — scan QR first</option>';
-    return;
+  try {
+    const res = await fetch('/local/api/state');
+    const data = await res.json();
+    const sel = document.getElementById('device');
+    if (!data.devices || !data.devices.length) {
+      sel.innerHTML = '<option value="">No paired devices — scan QR first</option>';
+      return;
+    }
+    sel.innerHTML = data.devices.map(d =>
+      '<option value="' + d.id + '">' + d.name + ' (' + (d.online ? 'Online' : 'Offline') + ')</option>'
+    ).join('');
+  } catch (e) {
+    showPopup('Connection Error', 'Could not load paired devices.');
   }
-  sel.innerHTML = data.devices.map(d =>
-    '<option value="' + d.id + '">' + d.name + ' (' + (d.online ? 'Online' : 'Offline') + ')</option>'
+}
+
+function renderFiles() {
+  const list = document.getElementById('fileList');
+  document.getElementById('fileCount').textContent = selectedFiles.length + ' selected';
+  list.innerHTML = selectedFiles.map((f, i) =>
+    '<div class="file-chip"><span>' + f.name + ' (' + (f.size/1024/1024).toFixed(1) + ' MB)</span></div>'
   ).join('');
+}
+
+function clearFiles() {
+  selectedFiles = [];
+  document.getElementById('fileInput').value = '';
+  renderFiles();
+}
+
+const dz = document.getElementById('dropzone');
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('over'));
+dz.addEventListener('drop', e => {
+  e.preventDefault(); dz.classList.remove('over');
+  if (e.dataTransfer.files.length) {
+    selectedFiles = [...selectedFiles, ...Array.from(e.dataTransfer.files)];
+    renderFiles();
+  }
+});
+document.getElementById('fileInput').addEventListener('change', e => {
+  selectedFiles = [...selectedFiles, ...Array.from(e.target.files)];
+  renderFiles();
+});
+
+async function sendSelectedFiles() {
+  const device_id = document.getElementById('device').value;
+  if (!device_id) return showPopup('No Device Selected', 'Please pair and select a target device first.');
+  if (!selectedFiles.length) return showPopup('No Files Selected', 'Drop or browse one or more files to send.');
+
+  const wrap = document.getElementById('progressWrap');
+  const fill = document.getElementById('barFill');
+  const label = document.getElementById('progLabel');
+  const pct = document.getElementById('progPct');
+  wrap.style.display = 'block';
+  fill.style.width = '10%';
+  label.textContent = 'Sending ' + selectedFiles.length + ' file(s)...';
+  pct.textContent = '10%';
+
+  const fd = new FormData();
+  fd.append('device_id', device_id);
+  selectedFiles.forEach(f => fd.append('files', f));
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/local/api/send-uploaded');
+  xhr.upload.onprogress = e => {
+    if (e.lengthComputable) {
+      const p = Math.round((e.loaded / e.total) * 100);
+      fill.style.width = p + '%';
+      pct.textContent = p + '%';
+    }
+  };
+  xhr.onload = async () => {
+    wrap.style.display = 'none';
+    if (xhr.status >= 200 && xhr.status < 300) {
+      clearFiles();
+      await showPopup('Transfer Started', 'Your files are being delivered to the target device.');
+    } else {
+      let msg = 'Failed to send files.';
+      try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
+      await showPopup('Send Failed', msg);
+    }
+  };
+  xhr.onerror = async () => {
+    wrap.style.display = 'none';
+    await showPopup('Transfer Error', 'Could not reach QuickDrop local service.');
+  };
+  xhr.send(fd);
 }
 
 async function sendPath() {
   const device_id = document.getElementById('device').value;
   const path = document.getElementById('path').value.trim();
-  if (!device_id || !path) return;
+  if (!device_id) return showPopup('No Device Selected', 'Please pair and select a target device first.');
+  if (!path) return showPopup('Missing Path', 'Enter a valid file or folder path on your PC.');
   const res = await fetch('/local/api/send-path', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({device_id, path}) });
-  document.getElementById('status').textContent = res.ok ? 'Transfer started! Check Settings & Transfers for live progress.' : 'Failed to start transfer.';
+  if (res.ok) {
+    await showPopup('Transfer Started', 'Sending path to target device.');
+  } else {
+    const err = await res.json().catch(() => ({}));
+    await showPopup('Send Failed', err.error || 'Could not start transfer.');
+  }
 }
 
 async function sendText() {
   const device_id = document.getElementById('device').value;
   const text = document.getElementById('text').value.trim();
-  if (!device_id || !text) return;
+  if (!device_id) return showPopup('No Device Selected', 'Please pair and select a target device first.');
+  if (!text) return showPopup('Empty Text', 'Type or paste some text to send.');
   const res = await fetch('/local/api/send-text', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({device_id, text}) });
-  document.getElementById('status').textContent = res.ok ? 'Text sent & auto-copied on target device!' : 'Failed to send text.';
+  if (res.ok) {
+    document.getElementById('text').value = '';
+    await showPopup('Text Sent', 'Text delivered and auto-copied on target device!');
+  } else {
+    const err = await res.json().catch(() => ({}));
+    await showPopup('Send Failed', err.error || 'Could not send text.');
+  }
 }
+
+async function previewAndSendClipboard() {
+  const device_id = document.getElementById('device').value;
+  if (!device_id) return showPopup('No Device Selected', 'Please pair and select a target device first.');
+  const pr = await fetch('/local/api/clipboard-preview');
+  const p = await pr.json();
+  if (p.type === 'empty') {
+    return showPopup('Clipboard Empty', 'Copy text or an image on your PC first.');
+  }
+  let ok = false;
+  if (p.type === 'image') {
+    ok = await showPopup('Send Clipboard Image?', 'Send this copied image to the selected device?', { confirm: true, confirmLabel: 'Send Image', imgUri: p.data_uri });
+  } else {
+    const snippet = p.text.length > 220 ? p.text.slice(0, 220) + '...' : p.text;
+    ok = await showPopup('Send Clipboard Text?', snippet, { confirm: true, confirmLabel: 'Send Text' });
+  }
+  if (!ok) return;
+
+  const res = await fetch('/local/api/send-clipboard', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({device_id}) });
+  if (res.ok) {
+    await showPopup('Clipboard Sent', 'Clipboard content sent & auto-copied on target device!');
+  } else {
+    const err = await res.json().catch(() => ({}));
+    await showPopup('Clipboard Send Failed', err.error || 'Could not send clipboard.');
+  }
+}
+
+syncTheme();
 loadDevices();
 </script>
 </body>
 </html>`
-
 const settingsHTML = `<!DOCTYPE html>
 <html lang="en">
 <head>

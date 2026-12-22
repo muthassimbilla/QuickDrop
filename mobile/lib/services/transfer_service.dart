@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -54,11 +55,23 @@ class TransferService extends ChangeNotifier {
     for (final dev in List<SavedDevice>.from(store.devices)) {
       try {
         final res = await http
-            .get(Uri.parse('${dev.baseUrl}/api/ping'))
+            .get(
+              Uri.parse('${dev.baseUrl}/api/ping'),
+              headers: {
+                'X-Device-ID': store.settings.deviceId,
+                'X-Auth-Token': dev.authToken,
+              },
+            )
             .timeout(const Duration(seconds: 2));
-        store.setOnlineStatus(dev.id, res.statusCode == 200);
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body);
+          final bool paired = body is Map && body['paired'] != false;
+          store.setOnlineStatus(dev.id, paired, needsRepair: !paired);
+        } else {
+          store.setOnlineStatus(dev.id, false, needsRepair: false);
+        }
       } catch (_) {
-        store.setOnlineStatus(dev.id, false);
+        store.setOnlineStatus(dev.id, false, needsRepair: false);
       }
     }
   }
@@ -144,6 +157,24 @@ class TransferService extends ChangeNotifier {
 
     if (res.statusCode != 200) {
       throw Exception(_extractError(res.body, 'Failed to send text.'));
+    }
+    final data = jsonDecode(res.body);
+    return data['auto_copied'] == true;
+  }
+
+  Future<bool> sendClipboardImage(SavedDevice dev, Uint8List pngBytes) async {
+    final res = await http.post(
+      Uri.parse('${dev.baseUrl}/api/clipboard-image'),
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Device-ID': store.settings.deviceId,
+        'X-Auth-Token': dev.authToken,
+      },
+      body: pngBytes,
+    ).timeout(const Duration(seconds: 15));
+
+    if (res.statusCode != 200) {
+      throw Exception(_extractError(res.body, 'Failed to send clipboard image.'));
     }
     final data = jsonDecode(res.body);
     return data['auto_copied'] == true;

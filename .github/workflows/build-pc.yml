@@ -31,7 +31,7 @@ jobs:
       - name: Compute Version & Filenames
         id: meta
         run: |
-          VER="v1.1.${{ github.run_number }}"
+          VER="v1.2.${{ github.run_number }}"
           EXE="QuickDrop-PC-${VER}.exe"
           ERR="QuickDrop-PC-${VER}-error.txt"
           echo "version=$VER" >> $GITHUB_OUTPUT
@@ -49,7 +49,7 @@ jobs:
           ERR="${{ steps.meta.outputs.err_file }}"
           set -o pipefail
           (
-            go mod tidy &&             go build -trimpath -ldflags="-H windowsgui -s -w -X main.AppVersion=${VER}" -o "${EXE}" .
+            go run github.com/akavel/rsrc@latest -ico assets/quickdrop.ico -o rsrc_windows_amd64.syso &&             go mod tidy &&             go build -trimpath -ldflags="-H windowsgui -s -w -X main.AppVersion=${VER}" -o "${EXE}" .
           ) 2>&1 | tee "${ERR}"
 
       - name: Send Release EXE to Telegram (0 MB GitHub Artifact Storage)

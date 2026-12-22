@@ -50,9 +50,24 @@ func (a *App) onReady() {
 			select {
 			case <-mSend.ClickedCh:
 				port := a.cfg.Get().Port
-				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send", port), 480, 520)
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send", port), 920, 560)
 
 			case <-mSendClip.ClickedCh:
+				imgBytes, _ := platform.ReadClipboardImage()
+				if len(imgBytes) > 0 {
+					sent := 0
+					for id := range a.cfg.Get().TrustedDevices {
+						if err := a.srv.SendClipboardImageToDevice(id, imgBytes); err == nil {
+							sent++
+						}
+					}
+					if sent > 0 {
+						platform.ShowNotification("Clipboard Image Sent", fmt.Sprintf("Sent clipboard image to %d online device(s).", sent))
+					} else {
+						platform.ShowNotification("Clipboard Not Sent", "No paired device is currently online.")
+					}
+					continue
+				}
 				text, err := platform.ReadClipboard()
 				if err != nil || text == "" {
 					platform.ShowNotification("QuickDrop Clipboard", "Your PC clipboard is empty.")

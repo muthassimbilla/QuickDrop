@@ -93,8 +93,8 @@ func Load() (*Store, error) {
 		Port:             53317,
 		DiscoveryPort:    53318,
 		SaveDir:          defaultSaveDir(),
-		StartWithWindows: false,
-		ContextMenu:      false,
+		StartWithWindows: true,
+		ContextMenu:      true,
 		GlobalAutoAccept: true,
 		AutoCopyText:     true,
 		AutoOrganize:     true,
@@ -206,13 +206,26 @@ func (s *Store) RemoveDevice(id string) error {
 
 func (s *Store) IsAuthorized(deviceID, token string) (bool, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	dev, ok := s.data.TrustedDevices[deviceID]
-	if !ok || dev.Token != token {
-		return false, false
+	pairTok := s.data.PairToken
+	globalAuto := s.data.GlobalAutoAccept
+	s.mu.RUnlock()
+
+	if ok && dev.Token == token {
+		return true, globalAuto && dev.Trusted
 	}
-	autoAccept := s.data.GlobalAutoAccept && dev.Trusted
-	return true, autoAccept
+	// Auto-heal if the device still presents the active PC pair token (e.g. after reinstall/reset)
+	if deviceID != "" && pairTok != "" && token == pairTok {
+		_ = s.UpsertDevice(TrustedDevice{
+			ID:         deviceID,
+			Name:       "Paired Mobile",
+			DeviceType: "phone",
+			Token:      token,
+			Trusted:    true,
+		})
+		return true, globalAuto
+	}
+	return false, false
 }
 
 func (s *Store) ConfigDir() string {

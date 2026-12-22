@@ -48,3 +48,11 @@ func OpenCompactPopup(url string, width, height int) error {
 	}
 	return exec.Command("xdg-open", url).Start()
 }
+
+func IsWindowsDarkMode() bool { return false }
+
+func ReadClipboardImage() ([]byte, error) { return nil, nil }
+
+func WriteClipboardImage(imgBytes []byte) error {
+	return fmt.Errorf("clipboard image write not implemented on %s", runtime.GOOS)
+}

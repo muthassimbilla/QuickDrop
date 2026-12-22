@@ -45,11 +45,11 @@ jobs:
       - name: Compute Version & Filenames
         id: meta
         run: |
-          VER="v1.1.${{ github.run_number }}"
+          VER="v1.2.${{ github.run_number }}"
           APK="QuickDrop-Mobile-${VER}-release.apk"
           ERR="QuickDrop-Mobile-${VER}-error.txt"
           echo "version=$VER" >> $GITHUB_OUTPUT
-          echo "build_name=1.1.${{ github.run_number }}" >> $GITHUB_OUTPUT
+          echo "build_name=1.2.${{ github.run_number }}" >> $GITHUB_OUTPUT
           echo "apk_name=$APK" >> $GITHUB_OUTPUT
           echo "err_file=$ERR" >> $GITHUB_OUTPUT
 
@@ -63,6 +63,9 @@ jobs:
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
           flutter create . --platforms=android --org com.quickdrop
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          cp -r android_res/* android/app/src/main/res/
+          mkdir -p android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile
+          cp android_native/MainActivity.kt android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile/MainActivity.kt
 
           # Enable parallel & cached Gradle execution for ultra-fast builds
           cat >> android/gradle.properties << 'EOF'
