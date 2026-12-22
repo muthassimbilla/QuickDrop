@@ -132,7 +132,7 @@ try {
   Add-Type -AssemblyName System.Drawing
   $n = New-Object System.Windows.Forms.NotifyIcon
   $exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
-  $n.Icon = [System.Drawing.SystemIcons]::Information
+  $n.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
   $n.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
   $n.BalloonTipTitle = '%s'
   $n.BalloonTipText = '%s'
@@ -297,4 +297,26 @@ func OpenCompactPopup(url string, width, height int) error {
 		}
 	}
 	return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+}
+
+var singleInstanceHandle windows.Handle
+
+// AcquireSingleInstance ensures only one instance of QuickDrop LAN runs at a time on Windows.
+func AcquireSingleInstance() bool {
+	namePtr, err := windows.UTF16PtrFromString("Global\\QuickDropLAN_SingleInstance_Mutex")
+	if err != nil {
+		return true
+	}
+	h, err := windows.CreateMutex(nil, false, namePtr)
+	if err == windows.ERROR_ALREADY_EXISTS {
+		if h != 0 {
+			_ = windows.CloseHandle(h)
+		}
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	singleInstanceHandle = h
+	return true
 }

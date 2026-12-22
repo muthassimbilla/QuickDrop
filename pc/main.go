@@ -50,6 +50,12 @@ func main() {
 		}(os.Args[2])
 	}
 
+	// Prevent running duplicate instances of QuickDrop PC
+	if !platform.AcquireSingleInstance() {
+		platform.ShowNotification("QuickDrop LAN", "QuickDrop LAN is already running in the system tray.")
+		return
+	}
+
 	// Apply default-ON Windows Startup & Explorer Right-Click integration automatically
 	if c.StartWithWindows {
 		_ = platform.SetStartup(true)

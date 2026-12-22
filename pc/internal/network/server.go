@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/skip2/go-qrcode"
 
+	"quickdrop-pc/internal/brand"
 	"quickdrop-pc/internal/config"
 	"quickdrop-pc/internal/platform"
 	"quickdrop-pc/internal/storage"
@@ -104,6 +105,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/ws", s.handleWS)
 
 	// Local-only Compact Popups (QR Code, Send File/Folder, Settings & Approvals — 100% English UI)
+	mux.HandleFunc("/favicon.ico", s.handleFavicon)
+	mux.HandleFunc("/local/logo.png", s.handleLogoPNG)
 	mux.HandleFunc("/local/qr", s.handleLocalQRPage)
 	mux.HandleFunc("/local/qr.png", s.handleLocalQRPNG)
 	mux.HandleFunc("/local/send", s.handleLocalSendPage)
@@ -237,6 +240,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.broadcast(map[string]any{"type": "paired", "device_name": dev.Name, "device_id": dev.ID})
 	platform.ShowNotification("QuickDrop Paired", fmt.Sprintf("%s is now paired and ready.", dev.Name))
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -583,6 +587,18 @@ func (s *Server) handleLocalQRPNG(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(png)
 }
 
+func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/x-icon")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(brand.ICOBytes)
+}
+
+func (s *Server) handleLogoPNG(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(brand.PNGBytes)
+}
+
 func (s *Server) handleLocalQRPage(w http.ResponseWriter, r *http.Request) {
 	c := s.cfg.Get()
 	ips := GetLocalIPs()
@@ -595,28 +611,86 @@ func (s *Server) handleLocalQRPage(w http.ResponseWriter, r *http.Request) {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>QuickDrop — Pair Device</title>
+<title>Pair Device — QuickDrop LAN</title>
+<link rel="icon" type="image/png" href="/local/logo.png">
+<link rel="shortcut icon" href="/favicon.ico">
 <style>
-  body { margin:0; font-family:'Segoe UI',system-ui,sans-serif; background:#0f172a; color:#f8fafc; display:flex; align-items:center; justify-content:center; min-height:100vh; }
-  .card { background:#1e293b; border:1px solid #334155; border-radius:16px; padding:24px; width:340px; text-align:center; box-shadow:0 20px 40px rgba(0,0,0,0.4); }
-  h2 { margin:0 0 6px; font-size:18px; font-weight:600; }
-  p { margin:0 0 18px; font-size:13px; color:#94a3b8; }
-  .qr-box { background:#fff; padding:14px; border-radius:12px; display:inline-block; margin-bottom:16px; }
-  .qr-box img { display:block; width:220px; height:220px; }
-  .meta { background:#0f172a; border-radius:10px; padding:10px 12px; font-size:12px; color:#cbd5e1; text-align:left; line-height:1.6; }
-  .meta strong { color:#38bdf8; }
+  :root {
+    --bg: #f3f3f3; --surface: #ffffff; --surface-2: #f7f7f7;
+    --border: rgba(0,0,0,0.08); --text: #1b1b1b; --muted: #5f6368; --accent: #0067c0;
+  }
+  html.dark {
+    --bg: #202020; --surface: #2b2b2b; --surface-2: #323232;
+    --border: rgba(255,255,255,0.08); --text: #f3f3f3; --muted: #a6a6a6; --accent: #60cdff;
+  }
+  body { margin:0; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; background:var(--bg); color:var(--text); display:flex; align-items:center; justify-content:center; min-height:100vh; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:22px; width:330px; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,0.18); }
+  h2 { margin:0 0 6px; font-size:17px; font-weight:600; }
+  p { margin:0 0 14px; font-size:12.5px; color:var(--muted); }
+  .qr-box { background:#fff; padding:12px; border-radius:12px; display:inline-block; margin-bottom:14px; border:1px solid rgba(0,0,0,0.08); }
+  .qr-box img { display:block; width:210px; height:210px; }
+  .meta { background:var(--surface-2); border-radius:10px; padding:9px 12px; font-size:12px; color:var(--muted); text-align:left; line-height:1.55; }
+  .meta strong { color:var(--accent); }
+  .state-box { display:none; padding:28px 12px; }
+  .spinner { width:44px; height:44px; border:4px solid var(--border); border-top-color:var(--accent); border-radius:50%%; margin:0 auto 14px; animation:spin 0.8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .check { width:54px; height:54px; border-radius:50%%; background:#16a34a; color:#fff; font-size:28px; display:flex; align-items:center; justify-content:center; margin:0 auto 14px; }
 </style>
 </head>
 <body>
   <div class="card">
-    <h2>Pair with %s</h2>
-    <p>Scan this QR code from the QuickDrop mobile app over Wi-Fi, Hotspot, or USB.</p>
-    <div class="qr-box"><img src="/local/qr.png?t=%d" alt="Pairing QR Code"></div>
-    <div class="meta">
-      <div><strong>Address:</strong> %s</div>
-      <div><strong>Save Folder:</strong> %s</div>
+    <div id="qrView">
+      <h2>Pair with %s</h2>
+      <p>Scan from QuickDrop mobile app over Wi-Fi, Hotspot, or USB.</p>
+      <div class="qr-box"><img src="/local/qr.png?t=%d" alt="Pairing QR Code"></div>
+      <div class="meta">
+        <div><strong>Address:</strong> %s</div>
+        <div><strong>Save Folder:</strong> %s</div>
+      </div>
+    </div>
+    <div id="connectingView" class="state-box">
+      <div class="spinner"></div>
+      <h2>Connecting...</h2>
+      <p>Finishing secure pairing with your phone</p>
+    </div>
+    <div id="connectedView" class="state-box">
+      <div class="check">✓</div>
+      <h2 id="connectedTitle">Connected!</h2>
+      <p>Closing automatically...</p>
     </div>
   </div>
+<script>
+(async () => {
+  try {
+    const r = await fetch('/local/api/theme');
+    const d = await r.json();
+    document.documentElement.classList.toggle('dark', !!d.dark);
+  } catch {}
+})();
+
+function showConnected(devName) {
+  document.getElementById('qrView').style.display = 'none';
+  document.getElementById('connectingView').style.display = 'block';
+  setTimeout(() => {
+    document.getElementById('connectingView').style.display = 'none';
+    document.getElementById('connectedTitle').textContent = 'Connected to ' + (devName || 'Phone') + '!';
+    document.getElementById('connectedView').style.display = 'block';
+    setTimeout(() => { window.close(); }, 1400);
+  }, 600);
+}
+
+try {
+  const ws = new WebSocket('ws://' + location.host + '/ws');
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'paired') {
+        showConnected(msg.device_name);
+      }
+    } catch {}
+  };
+} catch {}
+</script>
 </body>
 </html>`, c.DeviceName, time.Now().Unix(), ipDisplay, c.SaveDir)
 }
@@ -768,7 +842,7 @@ func (s *Server) handleLocalQuickSendTrigger(w http.ResponseWriter, r *http.Requ
 	}
 	port := s.cfg.Get().Port
 	targetURL := fmt.Sprintf("http://127.0.0.1:%d/local/send?path=%s", port, url.QueryEscape(req.Path))
-	_ = platform.OpenCompactPopup(targetURL, 920, 560)
+	_ = platform.OpenCompactPopup(targetURL, 820, 470)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "opened"})
 }
 
@@ -994,21 +1068,20 @@ const sendHTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>QuickDrop LAN — Send to Device</title>
+<title>Send — QuickDrop LAN</title>
+<link rel="icon" type="image/png" href="/local/logo.png">
+<link rel="shortcut icon" href="/favicon.ico">
 <style>
   :root {
     --bg: #f3f3f3;
     --surface: #ffffff;
-    --surface-2: #f9f9f9;
+    --surface-2: #f8f8f8;
     --border: rgba(0, 0, 0, 0.08);
     --text: #1b1b1b;
     --muted: #5f6368;
     --accent: #0067c0;
-    --accent-hover: #005a9e;
     --accent-soft: rgba(0, 103, 192, 0.10);
-    --success: #107c10;
-    --danger: #c42b1c;
-    --shadow: 0 2px 10px rgba(0,0,0,0.06);
+    --shadow: 0 2px 8px rgba(0,0,0,0.05);
   }
   html.dark {
     --bg: #202020;
@@ -1018,11 +1091,8 @@ const sendHTML = `<!DOCTYPE html>
     --text: #f3f3f3;
     --muted: #a6a6a6;
     --accent: #60cdff;
-    --accent-hover: #4cc2ff;
     --accent-soft: rgba(96, 205, 255, 0.14);
-    --success: #6ccb5f;
-    --danger: #ff99a4;
-    --shadow: 0 4px 16px rgba(0,0,0,0.35);
+    --shadow: 0 4px 14px rgba(0,0,0,0.30);
   }
   * { box-sizing: border-box; }
   body {
@@ -1030,62 +1100,52 @@ const sendHTML = `<!DOCTYPE html>
     font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
     background: var(--bg);
     color: var(--text);
-    padding: 18px 22px;
+    padding: 14px;
     height: 100vh;
     display: flex;
-    flex-direction: column;
     overflow: hidden;
   }
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 14px;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .brand-badge {
-    width: 32px; height: 32px;
-    border-radius: 8px;
-    background: linear-gradient(135deg, #0284c7, #06b6d4);
-    display: flex; align-items: center; justify-content: center;
-    color: #fff; font-weight: 800; font-size: 16px;
-  }
-  .brand h1 { margin: 0; font-size: 17px; font-weight: 600; }
-  .brand span { font-size: 12px; color: var(--muted); }
   .grid {
     display: grid;
-    grid-template-columns: 320px 1fr;
-    gap: 16px;
-    flex: 1;
+    grid-template-columns: 300px 1fr;
+    gap: 12px;
+    width: 100%;
+    height: 100%;
     min-height: 0;
   }
   .col {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
     min-height: 0;
   }
   .card {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 15px;
+    padding: 13px;
     box-shadow: var(--shadow);
   }
   .card-title {
-    font-size: 11.5px;
-    font-weight: 600;
+    font-size: 11px;
+    font-weight: 700;
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--muted);
-    margin: 0 0 10px;
+    margin: 0 0 8px;
     display: flex;
     justify-content: space-between;
     align-items: center;
+  }
+  .icon-btn {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
   }
   select, input[type=text], textarea {
     width: 100%;
@@ -1093,25 +1153,22 @@ const sendHTML = `<!DOCTYPE html>
     border: 1px solid var(--border);
     color: var(--text);
     border-radius: 8px;
-    padding: 9px 11px;
+    padding: 8px 10px;
     font-family: inherit;
     font-size: 13px;
     outline: none;
   }
-  select:focus, input[type=text]:focus, textarea:focus {
-    border-color: var(--accent);
-  }
+  select:focus, input[type=text]:focus, textarea:focus { border-color: var(--accent); }
   .btn {
     background: var(--accent);
     color: #ffffff;
     border: none;
     border-radius: 8px;
-    padding: 9px 14px;
+    padding: 8px 13px;
     font-family: inherit;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: opacity 0.15s;
   }
   html.dark .btn { color: #0b1120; }
   .btn:hover { opacity: 0.92; }
@@ -1120,84 +1177,52 @@ const sendHTML = `<!DOCTYPE html>
     color: var(--text);
     border: 1px solid var(--border);
   }
-  .btn-row { display: flex; gap: 8px; margin-top: 10px; }
+  .btn-row { display: flex; gap: 8px; margin-top: 9px; }
   .dropzone {
     border: 2px dashed var(--border);
-    border-radius: 12px;
-    padding: 20px 14px;
+    border-radius: 10px;
+    padding: 18px 12px;
     text-align: center;
     background: var(--surface-2);
     cursor: pointer;
     transition: border-color 0.15s, background 0.15s;
   }
-  .dropzone.over {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-  }
-  .dropzone strong { display: block; font-size: 14px; margin-bottom: 4px; }
+  .dropzone.over { border-color: var(--accent); background: var(--accent-soft); }
+  .dropzone strong { display: block; font-size: 13.5px; margin-bottom: 3px; }
   .dropzone span { font-size: 12px; color: var(--muted); }
-  .file-list {
-    margin-top: 10px;
-    max-height: 92px;
-    overflow-y: auto;
-    font-size: 12.5px;
-  }
+  .file-list { margin-top: 8px; max-height: 92px; overflow-y: auto; font-size: 12px; }
   .file-chip {
     display: flex; justify-content: space-between; align-items: center;
-    padding: 5px 8px; border-radius: 6px; background: var(--surface-2); margin-bottom: 4px;
+    padding: 4px 8px; border-radius: 6px; background: var(--surface-2); margin-bottom: 4px;
   }
-  .progress-wrap {
-    margin-top: 10px;
-    display: none;
-  }
-  .bar-bg {
-    height: 7px; border-radius: 6px; background: var(--surface-2); overflow: hidden;
-  }
-  .bar-fill {
-    height: 100%; width: 0%; background: var(--accent); transition: width 0.2s;
-  }
-  .progress-meta {
-    display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 5px;
-  }
-  /* Windows 11 Modal Popup */
+  .progress-wrap { margin-top: 8px; display: none; }
+  .bar-bg { height: 6px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
+  .bar-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.2s; }
+  .progress-meta { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-top: 4px; }
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(0,0,0,0.45);
     display: none; align-items: center; justify-content: center; z-index: 999;
   }
   .modal-backdrop.show { display: flex; }
   .modal {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    width: 390px;
-    max-width: 92vw;
-    padding: 20px;
-    box-shadow: 0 16px 40px rgba(0,0,0,0.32);
-    text-align: center;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    width: 370px; max-width: 92vw; padding: 18px; box-shadow: 0 16px 40px rgba(0,0,0,0.32); text-align: center;
   }
-  .modal h3 { margin: 0 0 8px; font-size: 16px; }
+  .modal h3 { margin: 0 0 8px; font-size: 15.5px; }
   .modal p { margin: 0 0 14px; font-size: 13px; color: var(--muted); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
-  .modal img { max-width: 100%; max-height: 160px; border-radius: 8px; margin-bottom: 12px; border: 1px solid var(--border); }
+  .modal img { max-width: 100%; max-height: 150px; border-radius: 8px; margin-bottom: 12px; border: 1px solid var(--border); }
   .modal-actions { display: flex; justify-content: center; gap: 10px; }
-  .modal-actions .btn { min-width: 96px; }
+  .modal-actions .btn { min-width: 92px; }
 </style>
 </head>
 <body>
-  <div class="topbar">
-    <div class="brand">
-      <div class="brand-badge">⚡</div>
-      <div>
-        <h1>QuickDrop LAN</h1>
-        <span>Windows 11 Ultra-Fast Transfer</span>
-      </div>
-    </div>
-    <button class="btn secondary" onclick="loadDevices()">Refresh Devices</button>
-  </div>
-
   <div class="grid">
     <div class="col">
       <div class="card">
-        <div class="card-title">Target Device</div>
+        <div class="card-title">
+          <span>Target Device</span>
+          <button class="icon-btn" onclick="loadDevices()">Refresh</button>
+        </div>
         <select id="device"></select>
         <div class="btn-row">
           <button class="btn" style="flex:1" onclick="previewAndSendClipboard()">Send Clipboard (Image / Text)</button>
@@ -1221,7 +1246,7 @@ const sendHTML = `<!DOCTYPE html>
         </div>
         <div id="dropzone" class="dropzone" onclick="document.getElementById('fileInput').click()">
           <strong>Drop files here or click to browse</strong>
-          <span>Supports multiple photos, videos, ZIPs, documents & APKs at once</span>
+          <span>Photos, videos, ZIPs, documents & APKs</span>
           <input id="fileInput" type="file" multiple style="display:none">
         </div>
         <div id="fileList" class="file-list"></div>
@@ -1239,7 +1264,7 @@ const sendHTML = `<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="card-title">Or Send Folder / Direct Path</div>
+        <div class="card-title">Folder / Direct Path</div>
         <div style="display:flex; gap:8px;">
           <input id="path" type="text" placeholder="C:\Users\...\Folder or File path">
           <button class="btn" style="white-space:nowrap;" onclick="sendPath()">Send Path</button>
@@ -1248,7 +1273,6 @@ const sendHTML = `<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- Modal Popup -->
   <div id="modalBg" class="modal-backdrop">
     <div class="modal">
       <h3 id="modalTitle">Notice</h3>
@@ -1261,7 +1285,6 @@ const sendHTML = `<!DOCTYPE html>
 <script>
 let selectedFiles = [];
 
-// Sync Windows 11 Light / Dark theme automatically
 async function syncTheme() {
   try {
     const r = await fetch('/local/api/theme');
@@ -1333,7 +1356,7 @@ async function loadDevices() {
 function renderFiles() {
   const list = document.getElementById('fileList');
   document.getElementById('fileCount').textContent = selectedFiles.length + ' selected';
-  list.innerHTML = selectedFiles.map((f, i) =>
+  list.innerHTML = selectedFiles.map(f =>
     '<div class="file-chip"><span>' + f.name + ' (' + (f.size/1024/1024).toFixed(1) + ' MB)</span></div>'
   ).join('');
 }
@@ -1469,6 +1492,8 @@ const settingsHTML = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <title>QuickDrop — Settings & Transfers</title>
+<link rel="icon" type="image/png" href="/local/logo.png">
+<link rel="shortcut icon" href="/favicon.ico">
 <style>
   body { margin:0; font-family:'Segoe UI',system-ui,sans-serif; background:#0f172a; color:#f1f5f9; padding:20px; }
   h2 { margin:0 0 14px; font-size:18px; }

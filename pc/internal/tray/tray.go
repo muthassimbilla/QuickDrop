@@ -50,7 +50,7 @@ func (a *App) onReady() {
 			select {
 			case <-mSend.ClickedCh:
 				port := a.cfg.Get().Port
-				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send", port), 920, 560)
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send", port), 820, 470)
 
 			case <-mSendClip.ClickedCh:
 				imgBytes, _ := platform.ReadClipboardImage()
@@ -87,7 +87,7 @@ func (a *App) onReady() {
 
 			case <-mQR.ClickedCh:
 				port := a.cfg.Get().Port
-				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/qr", port), 410, 490)
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/qr", port), 390, 470)
 
 			case <-mOpenFolder.ClickedCh:
 				_ = platform.OpenFolder(a.cfg.Get().SaveDir)

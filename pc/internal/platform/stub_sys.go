@@ -56,3 +56,5 @@ func ReadClipboardImage() ([]byte, error) { return nil, nil }
 func WriteClipboardImage(imgBytes []byte) error {
 	return fmt.Errorf("clipboard image write not implemented on %s", runtime.GOOS)
 }
+
+func AcquireSingleInstance() bool { return true }

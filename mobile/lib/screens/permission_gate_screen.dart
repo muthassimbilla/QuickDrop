@@ -16,9 +16,10 @@ class _PermissionGateScreenState extends State<PermissionGateScreen> with Widget
   bool _cameraOk = false;
   bool _storageOk = false;
   bool _notificationOk = false;
+  bool _batteryOk = false;
   bool _autoRequested = false;
 
-  bool get _allGranted => _cameraOk && _storageOk && _notificationOk;
+  bool get _allGranted => _cameraOk && _storageOk && _notificationOk && _batteryOk;
 
   @override
   void initState() {
@@ -55,6 +56,7 @@ class _PermissionGateScreenState extends State<PermissionGateScreen> with Widget
           _cameraOk = true;
           _storageOk = true;
           _notificationOk = true;
+          _batteryOk = true;
           _checking = false;
         });
       }
@@ -64,12 +66,14 @@ class _PermissionGateScreenState extends State<PermissionGateScreen> with Widget
     final cam = await Permission.camera.isGranted;
     final stor = await _isStorageGranted();
     final notif = await Permission.notification.isGranted;
+    final batt = await Permission.ignoreBatteryOptimizations.isGranted;
 
     if (!mounted) return;
     setState(() {
       _cameraOk = cam;
       _storageOk = stor;
       _notificationOk = notif;
+      _batteryOk = batt;
       _checking = false;
     });
   }
@@ -89,7 +93,7 @@ class _PermissionGateScreenState extends State<PermissionGateScreen> with Widget
       final open = await AppDialog.confirm(
         context,
         title: 'Camera Permission Blocked',
-        message: 'Camera permission was permanently denied. Open Android permission settings to allow it.',
+        message: 'Camera permission was permanently denied. Open Android settings to allow it.',
         confirmLabel: 'Open Settings',
       );
       if (open) await openAppSettings();
@@ -103,7 +107,7 @@ class _PermissionGateScreenState extends State<PermissionGateScreen> with Widget
       final open = await AppDialog.confirm(
         context,
         title: 'Notification Permission Blocked',
-        message: 'Notification permission was permanently denied. Open Android permission settings to allow it.',
+        message: 'Notification permission was permanently denied. Open Android settings to allow it.',
         confirmLabel: 'Open Settings',
       );
       if (open) await openAppSettings();
@@ -128,6 +132,11 @@ class _PermissionGateScreenState extends State<PermissionGateScreen> with Widget
     }
   }
 
+  Future<void> _requestBattery() async {
+    await Permission.ignoreBatteryOptimizations.request();
+    await _checkStatusOnly();
+  }
+
   Future<void> _requestAllMissing({bool showPopupIfDenied = true}) async {
     if (!_cameraOk) {
       await Permission.camera.request();
@@ -135,6 +144,10 @@ class _PermissionGateScreenState extends State<PermissionGateScreen> with Widget
     }
     if (!_notificationOk) {
       await Permission.notification.request();
+      await _checkStatusOnly();
+    }
+    if (!_batteryOk) {
+      await Permission.ignoreBatteryOptimizations.request();
       await _checkStatusOnly();
     }
     if (!_storageOk) {
@@ -149,7 +162,7 @@ class _PermissionGateScreenState extends State<PermissionGateScreen> with Widget
       await AppDialog.warning(
         context,
         title: 'Permissions Required',
-        message: 'Please allow all required permissions (Camera, Storage, Notifications) to use QuickDrop LAN.',
+        message: 'Please allow all 4 required permissions (Camera, Storage, Notifications, Battery) to use QuickDrop LAN.',
       );
     }
   }
@@ -166,66 +179,81 @@ class _PermissionGateScreenState extends State<PermissionGateScreen> with Widget
         child: _checking
             ? const Center(child: CircularProgressIndicator())
             : Padding(
-                padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
+                padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Center(
                       child: Container(
-                        padding: const EdgeInsets.all(18),
+                        padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
                           color: cs.primaryContainer,
                           shape: BoxShape.circle,
                         ),
-                        child: Icon(Icons.verified_user_rounded, size: 42, color: cs.onPrimaryContainer),
+                        child: Icon(Icons.verified_user_rounded, size: 38, color: cs.onPrimaryContainer),
                       ),
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 14),
                     const Text(
                       'Permissions Required',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                      style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Text(
-                      'Grant these essential permissions once to start transferring files and scanning PC QR codes.',
+                      'Allow these essential permissions once to unlock QuickDrop LAN.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13.5, height: 1.4),
+                      style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13, height: 1.35),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 18),
 
-                    _PermTile(
-                      icon: Icons.camera_alt_rounded,
-                      title: 'Camera Access',
-                      subtitle: 'Scan pairing QR codes shown on your PC',
-                      granted: _cameraOk,
-                      onAllow: _requestCamera,
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          children: [
+                            _PermTile(
+                              icon: Icons.camera_alt_rounded,
+                              title: 'Camera Access',
+                              subtitle: 'Scan pairing QR codes shown on your PC',
+                              granted: _cameraOk,
+                              onAllow: _requestCamera,
+                            ),
+                            const SizedBox(height: 10),
+                            _PermTile(
+                              icon: Icons.folder_rounded,
+                              title: 'Storage & All Files Access',
+                              subtitle: 'Save and send files in /QuickDrop/ folders',
+                              granted: _storageOk,
+                              onAllow: _requestStorage,
+                            ),
+                            const SizedBox(height: 10),
+                            _PermTile(
+                              icon: Icons.notifications_active_rounded,
+                              title: 'Notifications',
+                              subtitle: 'Live transfer speed and incoming file alerts',
+                              granted: _notificationOk,
+                              onAllow: _requestNotification,
+                            ),
+                            const SizedBox(height: 10),
+                            _PermTile(
+                              icon: Icons.battery_saver_rounded,
+                              title: 'Unrestricted Battery',
+                              subtitle: 'Prevent disconnects during large background transfers',
+                              granted: _batteryOk,
+                              onAllow: _requestBattery,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                     const SizedBox(height: 12),
-                    _PermTile(
-                      icon: Icons.folder_rounded,
-                      title: 'Storage & All Files Access',
-                      subtitle: 'Save and send files in /QuickDrop/ folders',
-                      granted: _storageOk,
-                      onAllow: _requestStorage,
-                    ),
-                    const SizedBox(height: 12),
-                    _PermTile(
-                      icon: Icons.notifications_active_rounded,
-                      title: 'Notifications',
-                      subtitle: 'Show live transfer progress and incoming alerts',
-                      granted: _notificationOk,
-                      onAllow: _requestNotification,
-                    ),
-
-                    const Spacer(),
                     FilledButton.icon(
                       onPressed: () => _requestAllMissing(showPopupIfDenied: true),
                       icon: const Icon(Icons.lock_open_rounded),
                       label: const Text('Grant All Permissions', style: TextStyle(fontWeight: FontWeight.w700)),
                       style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                       ),
                     ),
                   ],
@@ -255,10 +283,10 @@ class _PermTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(13),
       decoration: BoxDecoration(
         color: cs.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: granted ? Colors.green.withValues(alpha: 0.5) : cs.outlineVariant.withValues(alpha: 0.6),
         ),
@@ -269,16 +297,16 @@ class _PermTile extends StatelessWidget {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: (granted ? Colors.green : cs.primary).withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(13),
             ),
             child: Icon(icon, color: granted ? Colors.green : cs.primary, size: 22),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 13),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
+                Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
                 const SizedBox(height: 2),
                 Text(subtitle, style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12)),
               ],
@@ -286,7 +314,7 @@ class _PermTile extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           if (granted)
-            const Icon(Icons.check_circle_rounded, color: Colors.green, size: 26)
+            const Icon(Icons.check_circle_rounded, color: Colors.green, size: 25)
           else
             FilledButton.tonal(
               onPressed: onAllow,
