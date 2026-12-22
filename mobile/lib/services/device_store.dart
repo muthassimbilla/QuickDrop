@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
+import 'native_bridge.dart';
 
 class DeviceStore extends ChangeNotifier {
   static const _kSettingsKey = 'qd_settings_v1';
@@ -18,13 +19,30 @@ class DeviceStore extends ChangeNotifier {
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
 
+    final nativeInfo = await NativeBridge.getDeviceInfo();
+    final nativeId = nativeInfo['device_id'] ?? '';
+    final nativeName = nativeInfo['device_name'] ?? '';
+
     final rawSettings = _prefs!.getString(_kSettingsKey);
     if (rawSettings != null) {
       settings = AppSettings.fromJson(jsonDecode(rawSettings));
+      bool updated = false;
+      if (nativeId.isNotEmpty && settings.deviceId != nativeId) {
+        settings.deviceId = nativeId;
+        updated = true;
+      }
+      if (nativeName.isNotEmpty && (settings.deviceName == 'My Phone' || settings.deviceName.isEmpty)) {
+        settings.deviceName = nativeName;
+        updated = true;
+      }
+      if (updated) await saveSettings();
     } else {
       final rnd = Random.secure();
       final hex = List.generate(6, (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
-      settings = AppSettings(deviceId: 'phone-$hex', deviceName: 'My Phone');
+      settings = AppSettings(
+        deviceId: nativeId.isNotEmpty ? nativeId : 'phone-$hex',
+        deviceName: nativeName.isNotEmpty ? nativeName : 'Android Phone',
+      );
       await saveSettings();
     }
 

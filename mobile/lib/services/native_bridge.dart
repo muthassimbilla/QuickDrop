@@ -41,6 +41,19 @@ class NativeBridge {
     return null;
   }
 
+  static Future<Map<String, String>> getDeviceInfo() async {
+    try {
+      final res = await _ch.invokeMethod('getDeviceInfo');
+      if (res is Map) {
+        return {
+          'device_id': (res['device_id'] ?? '').toString(),
+          'device_name': (res['device_name'] ?? '').toString(),
+        };
+      }
+    } catch (_) {}
+    return {};
+  }
+
   static Future<bool> openFile(String path) async {
     try {
       return await _ch.invokeMethod<bool>('openFile', {'path': path}) ?? false;

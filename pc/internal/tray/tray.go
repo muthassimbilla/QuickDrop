@@ -87,7 +87,7 @@ func (a *App) onReady() {
 
 			case <-mQR.ClickedCh:
 				port := a.cfg.Get().Port
-				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/qr", port), 390, 470)
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/qr", port), 320, 390)
 
 			case <-mOpenFolder.ClickedCh:
 				_ = platform.OpenFolder(a.cfg.Get().SaveDir)

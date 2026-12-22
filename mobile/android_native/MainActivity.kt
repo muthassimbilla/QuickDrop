@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -31,6 +32,9 @@ class MainActivity : FlutterActivity() {
 
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
+                "getDeviceInfo" -> {
+                    result.success(getNativeDeviceInfo())
+                }
                 "getSharedPayload" -> {
                     val data = pendingShare
                     pendingShare = null
@@ -200,5 +204,33 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun getNativeDeviceInfo(): Map<String, String> {
+        val androidId = try {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val devName = try {
+            val globalName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+                Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
+            } else null
+            val btName = Settings.Secure.getString(contentResolver, "bluetooth_name")
+            val candidate = listOfNotNull(globalName, btName).firstOrNull { it.isNotBlank() }
+            if (!candidate.isNullOrBlank()) {
+                candidate.trim()
+            } else {
+                val mfg = Build.MANUFACTURER?.trim() ?: ""
+                val model = Build.MODEL?.trim() ?: "Android Phone"
+                if (model.startsWith(mfg, ignoreCase = true)) model else "$mfg $model".trim()
+            }
+        } catch (_: Exception) {
+            Build.MODEL ?: "Android Phone"
+        }
+        return hashMapOf(
+            "device_id" to if (androidId.isNotBlank()) "android-$androidId" else "",
+            "device_name" to devName
+        )
     }
 }

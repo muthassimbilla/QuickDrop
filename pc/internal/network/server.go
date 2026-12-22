@@ -226,13 +226,23 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		req.Port = 53317
 	}
 
+	clientIP := stripHostPort(r.RemoteAddr)
+	// Clean up duplicate entries if the same phone reinstalled with a different legacy ID
+	for existingID, existing := range c.TrustedDevices {
+		if existingID != req.DeviceID && existing.DeviceType == req.DeviceType {
+			if (clientIP != "" && existing.LastIP == clientIP) || (req.DeviceName != "" && existing.Name == req.DeviceName) {
+				_ = s.cfg.RemoveDevice(existingID)
+			}
+		}
+	}
+
 	dev := config.TrustedDevice{
 		ID:         req.DeviceID,
 		Name:       req.DeviceName,
 		DeviceType: req.DeviceType,
 		Token:      c.PairToken,
 		Trusted:    true,
-		LastIP:     stripHostPort(r.RemoteAddr),
+		LastIP:     clientIP,
 		LastPort:   req.Port,
 	}
 	if err := s.cfg.UpsertDevice(dev); err != nil {
@@ -602,7 +612,7 @@ func (s *Server) handleLogoPNG(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLocalQRPage(w http.ResponseWriter, r *http.Request) {
 	c := s.cfg.Get()
 	ips := GetLocalIPs()
-	ipDisplay := "No active network detected"
+	ipDisplay := "No network"
 	if len(ips) > 0 {
 		ipDisplay = fmt.Sprintf("%s:%d", ips[0], c.Port)
 	}
@@ -611,53 +621,47 @@ func (s *Server) handleLocalQRPage(w http.ResponseWriter, r *http.Request) {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Pair Device — QuickDrop LAN</title>
+<title>Pair — QuickDrop LAN</title>
 <link rel="icon" type="image/png" href="/local/logo.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
   :root {
-    --bg: #f3f3f3; --surface: #ffffff; --surface-2: #f7f7f7;
+    --bg: #ffffff; --surface-2: #f4f6f8;
     --border: rgba(0,0,0,0.08); --text: #1b1b1b; --muted: #5f6368; --accent: #0067c0;
   }
   html.dark {
-    --bg: #202020; --surface: #2b2b2b; --surface-2: #323232;
-    --border: rgba(255,255,255,0.08); --text: #f3f3f3; --muted: #a6a6a6; --accent: #60cdff;
+    --bg: #202020; --surface-2: #2c2c2c;
+    --border: rgba(255,255,255,0.09); --text: #f3f3f3; --muted: #a6a6a6; --accent: #60cdff;
   }
-  body { margin:0; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; background:var(--bg); color:var(--text); display:flex; align-items:center; justify-content:center; min-height:100vh; }
-  .card { background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:22px; width:330px; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,0.18); }
-  h2 { margin:0 0 6px; font-size:17px; font-weight:600; }
-  p { margin:0 0 14px; font-size:12.5px; color:var(--muted); }
-  .qr-box { background:#fff; padding:12px; border-radius:12px; display:inline-block; margin-bottom:14px; border:1px solid rgba(0,0,0,0.08); }
-  .qr-box img { display:block; width:210px; height:210px; }
-  .meta { background:var(--surface-2); border-radius:10px; padding:9px 12px; font-size:12px; color:var(--muted); text-align:left; line-height:1.55; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; background:var(--bg); color:var(--text); padding:14px; text-align:center; overflow:hidden; }
+  h2 { margin:0 0 8px; font-size:15px; font-weight:600; }
+  .qr-box { background:#fff; padding:8px; border-radius:10px; display:inline-block; margin-bottom:10px; border:1px solid rgba(0,0,0,0.1); }
+  .qr-box img { display:block; width:196px; height:196px; }
+  .meta { background:var(--surface-2); border-radius:8px; padding:8px 10px; font-size:11.5px; color:var(--muted); text-align:left; line-height:1.5; word-break:break-all; }
   .meta strong { color:var(--accent); }
-  .state-box { display:none; padding:28px 12px; }
-  .spinner { width:44px; height:44px; border:4px solid var(--border); border-top-color:var(--accent); border-radius:50%%; margin:0 auto 14px; animation:spin 0.8s linear infinite; }
+  .state-box { display:none; padding:56px 12px; }
+  .spinner { width:40px; height:40px; border:4px solid var(--border); border-top-color:var(--accent); border-radius:50%%; margin:0 auto 12px; animation:spin 0.8s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
-  .check { width:54px; height:54px; border-radius:50%%; background:#16a34a; color:#fff; font-size:28px; display:flex; align-items:center; justify-content:center; margin:0 auto 14px; }
+  .check { width:50px; height:50px; border-radius:50%%; background:#16a34a; color:#fff; font-size:26px; display:flex; align-items:center; justify-content:center; margin:0 auto 12px; }
 </style>
 </head>
 <body>
-  <div class="card">
-    <div id="qrView">
-      <h2>Pair with %s</h2>
-      <p>Scan from QuickDrop mobile app over Wi-Fi, Hotspot, or USB.</p>
-      <div class="qr-box"><img src="/local/qr.png?t=%d" alt="Pairing QR Code"></div>
-      <div class="meta">
-        <div><strong>Address:</strong> %s</div>
-        <div><strong>Save Folder:</strong> %s</div>
-      </div>
+  <div id="qrView">
+    <h2>Pair with %s</h2>
+    <div class="qr-box"><img src="/local/qr.png?t=%d" alt="Pairing QR Code"></div>
+    <div class="meta">
+      <div><strong>IP:</strong> %s</div>
+      <div><strong>Code:</strong> %s</div>
     </div>
-    <div id="connectingView" class="state-box">
-      <div class="spinner"></div>
-      <h2>Connecting...</h2>
-      <p>Finishing secure pairing with your phone</p>
-    </div>
-    <div id="connectedView" class="state-box">
-      <div class="check">✓</div>
-      <h2 id="connectedTitle">Connected!</h2>
-      <p>Closing automatically...</p>
-    </div>
+  </div>
+  <div id="connectingView" class="state-box">
+    <div class="spinner"></div>
+    <h2>Connecting...</h2>
+  </div>
+  <div id="connectedView" class="state-box">
+    <div class="check">✓</div>
+    <h2 id="connectedTitle">Connected!</h2>
   </div>
 <script>
 (async () => {
@@ -667,7 +671,6 @@ func (s *Server) handleLocalQRPage(w http.ResponseWriter, r *http.Request) {
     document.documentElement.classList.toggle('dark', !!d.dark);
   } catch {}
 })();
-
 function showConnected(devName) {
   document.getElementById('qrView').style.display = 'none';
   document.getElementById('connectingView').style.display = 'block';
@@ -675,24 +678,21 @@ function showConnected(devName) {
     document.getElementById('connectingView').style.display = 'none';
     document.getElementById('connectedTitle').textContent = 'Connected to ' + (devName || 'Phone') + '!';
     document.getElementById('connectedView').style.display = 'block';
-    setTimeout(() => { window.close(); }, 1400);
-  }, 600);
+    setTimeout(() => { window.close(); }, 1300);
+  }, 550);
 }
-
 try {
   const ws = new WebSocket('ws://' + location.host + '/ws');
   ws.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data);
-      if (msg.type === 'paired') {
-        showConnected(msg.device_name);
-      }
+      if (msg.type === 'paired') showConnected(msg.device_name);
     } catch {}
   };
 } catch {}
 </script>
 </body>
-</html>`, c.DeviceName, time.Now().Unix(), ipDisplay, c.SaveDir)
+</html>`, c.DeviceName, time.Now().Unix(), ipDisplay, c.PairToken)
 }
 
 func (s *Server) handleLocalState(w http.ResponseWriter, r *http.Request) {
