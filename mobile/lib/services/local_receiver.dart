@@ -134,8 +134,8 @@ class LocalReceiver {
           return;
         }
         final ts = DateTime.now().millisecondsSinceEpoch;
-        final destFile = await StorageService.resolveDestinationFile(
-          fileName: 'Clipboard_$ts.png',
+        final destFile = await StorageService.resolveTargetFile(
+          filename: 'Clipboard_$ts.png',
           relPath: '',
           isFolder: false,
           autoOrganize: true,

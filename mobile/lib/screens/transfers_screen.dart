@@ -55,9 +55,7 @@ class TransfersScreen extends StatelessWidget {
       await AppDialog.warning(
         context,
         title: 'Cannot Open File',
-        message: 'No app was found to open "${t.fileName}", or the file was moved.
-
-Path: ${t.filePath}',
+        message: 'No app was found to open "${t.fileName}", or the file was moved.\n\nPath: ${t.filePath}',
       );
     }
   }
@@ -101,8 +99,7 @@ Path: ${t.filePath}',
                 await AppDialog.warning(
                   context,
                   title: 'Folder Path',
-                  message: 'Saved at:
-${t.filePath}',
+                  message: 'Saved at:\n${t.filePath}',
                 );
               }
             },

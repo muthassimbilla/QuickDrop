@@ -4,6 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"path/filepath"
+	"os"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -809,6 +813,168 @@ func (s *Server) handleLocalSendPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLocalSettingsPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(settingsHTML))
+}
+
+func stripHostPort(addr string) string {
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
+}
+
+func (s *Server) handleLocalTheme(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"dark": platform.IsWindowsDarkMode()})
+}
+
+func (s *Server) handleReceiveClipboardImage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed."})
+		return
+	}
+	devID, ok, _ := s.authorize(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Device not paired. Please scan the QR code first."})
+		return
+	}
+	imgBytes, err := io.ReadAll(io.LimitReader(r.Body, 25*1024*1024))
+	if err != nil || len(imgBytes) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Empty clipboard image payload."})
+		return
+	}
+	c := s.cfg.Get()
+	name := fmt.Sprintf("Clipboard_%s.png", time.Now().Format("20060102_150405"))
+	destDir := filepath.Join(c.SaveDir, "Photos")
+	_ = os.MkdirAll(destDir, 0o755)
+	destPath := filepath.Join(destDir, name)
+	_ = os.WriteFile(destPath, imgBytes, 0o644)
+
+	copied := false
+	if c.AutoCopyText {
+		if err := platform.WriteClipboardImage(imgBytes); err == nil {
+			copied = true
+		}
+	}
+	senderName := devID
+	if d, exists := c.TrustedDevices[devID]; exists {
+		senderName = d.Name
+	}
+	platform.ShowNotification("Clipboard Image Received", fmt.Sprintf("From %s — saved & copied to clipboard.", senderName))
+	writeJSON(w, http.StatusOK, map[string]any{"status": "received", "auto_copied": copied, "saved_path": destPath})
+}
+
+func (s *Server) handleLocalClipboardPreview(w http.ResponseWriter, r *http.Request) {
+	if imgBytes, err := platform.ReadClipboardImage(); err == nil && len(imgBytes) > 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"type":     "image",
+			"size":     len(imgBytes),
+			"data_uri": "data:image/png;base64," + base64.StdEncoding.EncodeToString(imgBytes),
+		})
+		return
+	}
+	if text, err := platform.ReadClipboard(); err == nil && strings.TrimSpace(text) != "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"type": "text",
+			"text": text,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"type": "empty"})
+}
+
+func (s *Server) handleLocalSendClipboard(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed."})
+		return
+	}
+	var req struct {
+		DeviceID string `json:"device_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Target device is required."})
+		return
+	}
+	if imgBytes, err := platform.ReadClipboardImage(); err == nil && len(imgBytes) > 0 {
+		if err := s.SendClipboardImageToDevice(req.DeviceID, imgBytes); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "sent", "type": "image"})
+		return
+	}
+	text, err := platform.ReadClipboard()
+	if err != nil || strings.TrimSpace(text) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Your PC clipboard is empty."})
+		return
+	}
+	if err := s.SendTextToDevice(req.DeviceID, text); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "sent", "type": "text"})
+}
+
+func (s *Server) handleLocalSendUploaded(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed."})
+		return
+	}
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Failed to read uploaded files."})
+		return
+	}
+	deviceID := r.FormValue("device_id")
+	if deviceID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Please select a target device."})
+		return
+	}
+	files := r.MultipartForm.File["files"]
+	if len(files) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Please select at least one file."})
+		return
+	}
+
+	tmpDir, err := os.MkdirTemp("", "qd_multi_*")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to stage files."})
+		return
+	}
+	var staged []string
+	for _, fh := range files {
+		src, err := fh.Open()
+		if err != nil {
+			continue
+		}
+		dstPath := filepath.Join(tmpDir, filepath.Base(fh.Filename))
+		dst, err := os.Create(dstPath)
+		if err != nil {
+			_ = src.Close()
+			continue
+		}
+		_, _ = io.Copy(dst, src)
+		_ = dst.Close()
+		_ = src.Close()
+		staged = append(staged, dstPath)
+	}
+
+	go func(devID string, paths []string, dir string) {
+		defer os.RemoveAll(dir)
+		sent := 0
+		var lastErr error
+		for _, p := range paths {
+			if err := s.SendPathToDevice(devID, p); err != nil {
+				lastErr = err
+			} else {
+				sent++
+			}
+		}
+		if lastErr != nil && sent == 0 {
+			platform.ShowNotification("QuickDrop Send Failed", lastErr.Error())
+		} else if sent > 0 {
+			platform.ShowNotification("QuickDrop Transfer Complete", fmt.Sprintf("Sent %d file(s) successfully.", sent))
+		}
+	}(deviceID, staged, tmpDir)
+
+	writeJSON(w, http.StatusOK, map[string]any{"status": "queued", "count": len(staged)})
 }
 
 func formatBytes(b int64) string {
