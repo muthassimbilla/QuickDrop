@@ -124,6 +124,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/local/api/open-file", s.handleLocalOpenFile)
 	mux.HandleFunc("/local/api/locate-file", s.handleLocalLocateFile)
 	mux.HandleFunc("/local/api/open-save-dir", s.handleLocalOpenSaveDir)
+	mux.HandleFunc("/local/api/open-qr", s.handleLocalOpenQR)
+	mux.HandleFunc("/local/api/open-bubble", s.handleLocalOpenBubble)
 	mux.HandleFunc("/local/api/state", s.handleLocalState)
 	mux.HandleFunc("/local/api/settings", s.handleLocalSaveSettings)
 	mux.HandleFunc("/local/api/device/trust", s.handleLocalToggleTrust)
@@ -646,44 +648,74 @@ func (s *Server) handleLocalQRPage(w http.ResponseWriter, r *http.Request) {
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
   :root {
-    --bg: #ffffff; --surface-2: #f4f6f8;
-    --border: rgba(0,0,0,0.08); --text: #1b1b1b; --muted: #5f6368; --accent: #0067c0;
+    color-scheme: light;
+    --bg: #F5F7FB; --surface: #FFFFFF; --surface-2: #EEF2F8;
+    --border: #E2E8F0; --text: #0F172A; --muted: #64748B; --accent: #4F46E5; --success: #10B981;
   }
   html.dark {
-    --bg: #202020; --surface-2: #2c2c2c;
-    --border: rgba(255,255,255,0.09); --text: #f3f3f3; --muted: #a6a6a6; --accent: #60cdff;
+    color-scheme: dark;
+    --bg: #0B0F1A; --surface: #131A2B; --surface-2: #1B253B;
+    --border: #23304A; --text: #F8FAFC; --muted: #94A3B8; --accent: #818CF8; --success: #34D399;
   }
   * { box-sizing: border-box; }
-  body { margin:0; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; background:var(--bg); color:var(--text); padding:14px; text-align:center; overflow:hidden; }
-  h2 { margin:0 0 8px; font-size:15px; font-weight:600; }
-  .qr-box { background:#fff; padding:8px; border-radius:10px; display:inline-block; margin-bottom:10px; border:1px solid rgba(0,0,0,0.1); }
-  .qr-box img { display:block; width:196px; height:196px; }
-  .meta { background:var(--surface-2); border-radius:8px; padding:8px 10px; font-size:11.5px; color:var(--muted); text-align:left; line-height:1.5; word-break:break-all; }
-  .meta strong { color:var(--accent); }
-  .state-box { display:none; padding:56px 12px; }
-  .spinner { width:40px; height:40px; border:4px solid var(--border); border-top-color:var(--accent); border-radius:50%%; margin:0 auto 12px; animation:spin 0.8s linear infinite; }
-  @keyframes spin { to { transform:rotate(360deg); } }
-  .check { width:50px; height:50px; border-radius:50%%; background:#16a34a; color:#fff; font-size:26px; display:flex; align-items:center; justify-content:center; margin:0 auto 12px; }
+  body {
+    margin: 0; font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+    background: var(--bg); color: var(--text);
+    min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 12px; text-align: center; overflow: hidden;
+  }
+  .card {
+    width: 100%%; max-width: 288px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 18px; padding: 14px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  }
+  h2 { margin: 0 0 10px; font-size: 14.5px; font-weight: 700; color: var(--text); }
+  .qr-box {
+    background: #FFFFFF; padding: 8px; border-radius: 12px; display: inline-block;
+    margin-bottom: 10px; border: 1px solid rgba(15, 23, 42, 0.12);
+  }
+  .qr-box img { display: block; width: 192px; height: 192px; }
+  .meta {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 10px; font-size: 11.5px; color: var(--text); text-align: left;
+    line-height: 1.55; word-break: break-all;
+  }
+  .meta strong { color: var(--accent); }
+  .state-box { display: none; padding: 48px 10px; }
+  .spinner {
+    width: 38px; height: 38px; border: 4px solid var(--border);
+    border-top-color: var(--accent); border-radius: 50%%; margin: 0 auto 12px;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .check {
+    width: 48px; height: 48px; border-radius: 50%%; background: var(--success);
+    color: #FFFFFF; font-size: 24px; display: flex; align-items: center;
+    justify-content: center; margin: 0 auto 12px;
+  }
 </style>
 </head>
 <body>
-  <div id="qrView">
-    <h2>Pair with %s</h2>
-    <div class="qr-box"><img src="/local/qr.png?t=%d" alt="Pairing QR Code"></div>
-    <div class="meta">
-      <div><strong>IP:</strong> %s</div>
-      <div><strong>Code:</strong> %s</div>
+  <div class="card">
+    <div id="qrView">
+      <h2>Pair with %s</h2>
+      <div class="qr-box"><img src="/local/qr.png?t=%d" alt="Pairing QR Code"></div>
+      <div class="meta">
+        <div><strong>IP:</strong> %s</div>
+        <div><strong>Code:</strong> %s</div>
+      </div>
+    </div>
+    <div id="connectingView" class="state-box">
+      <div class="spinner"></div>
+      <h2>Connecting...</h2>
+    </div>
+    <div id="connectedView" class="state-box">
+      <div class="check">&#10003;</div>
+      <h2 id="connectedTitle">Connected!</h2>
     </div>
   </div>
-  <div id="connectingView" class="state-box">
-    <div class="spinner"></div>
-    <h2>Connecting...</h2>
-  </div>
-  <div id="connectedView" class="state-box">
-    <div class="check">✓</div>
-    <h2 id="connectedTitle">Connected!</h2>
-  </div>
 <script>
+try { window.resizeTo(320, 415); } catch {}
 (async () => {
   try {
     const r = await fetch('/local/api/theme');
@@ -903,6 +935,18 @@ func (s *Server) handleLocalLocateFile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLocalOpenSaveDir(w http.ResponseWriter, r *http.Request) {
 	_ = platform.OpenFolder(s.cfg.Get().SaveDir)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "opened"})
+}
+
+func (s *Server) handleLocalOpenQR(w http.ResponseWriter, r *http.Request) {
+	port := s.cfg.Get().Port
+	_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/qr", port), 320, 410)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleLocalOpenBubble(w http.ResponseWriter, r *http.Request) {
+	port := s.cfg.Get().Port
+	_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", port), 170, 190)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) handleLocalFixFirewall(w http.ResponseWriter, r *http.Request) {
@@ -1312,6 +1356,7 @@ const sendHTML = `<!DOCTYPE html>
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
   :root {
+    color-scheme: light;
     --bg: #F5F7FB; --surface: #FFFFFF; --surface-2: #EEF2F8; --border: #E2E8F0;
     --text: #0F172A; --muted: #64748B; --accent: #4F46E5; --accent-hover: #4338CA;
     --accent-soft: #E0E7FF; --accent-text: #3730A3; --success: #10B981;
@@ -1319,8 +1364,9 @@ const sendHTML = `<!DOCTYPE html>
     --danger-soft: rgba(239, 68, 68, 0.12); --shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
   }
   html.dark {
+    color-scheme: dark;
     --bg: #0B0F1A; --surface: #131A2B; --surface-2: #1B253B; --border: #23304A;
-    --text: #F1F5F9; --muted: #94A3B8; --accent: #818CF8; --accent-hover: #6366F1;
+    --text: #F8FAFC; --muted: #94A3B8; --accent: #6366F1; --accent-hover: #4F46E5;
     --accent-soft: rgba(129, 140, 248, 0.16); --accent-text: #C7D2FE; --success: #34D399;
     --success-soft: rgba(52, 211, 153, 0.15); --danger: #F87171;
     --danger-soft: rgba(248, 113, 113, 0.14); --shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
@@ -1345,7 +1391,7 @@ const sendHTML = `<!DOCTYPE html>
   }
   .nav-btn:hover { color: var(--text); }
   .nav-btn.active { background: var(--accent); color: #fff; box-shadow: 0 2px 8px rgba(79,70,229,0.28); }
-  html.dark .nav-btn.active { color: #0B0F1A; }
+  html.dark .nav-btn.active { color: #FFFFFF; }
   .top-actions { display: flex; align-items: center; gap: 7px; }
   .pill-action {
     background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
@@ -1366,11 +1412,14 @@ const sendHTML = `<!DOCTYPE html>
     border-radius: 10px; padding: 9px 12px; font-family: inherit; font-size: 13px; outline: none;
   }
   select:focus, input[type=text]:focus, textarea:focus { border-color: var(--accent); }
+  select option { background: var(--surface); color: var(--text); }
+  h1, h2, h3, strong, label { color: var(--text); }
+  input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.85; }
   .btn {
     background: var(--accent); color: #fff; border: none; border-radius: 10px;
     padding: 9px 14px; font-family: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer;
   }
-  html.dark .btn { color: #0B0F1A; }
+  html.dark .btn { color: #FFFFFF; }
   .btn:hover { background: var(--accent-hover); }
   .btn.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
   .btn.secondary:hover { border-color: var(--accent); }
@@ -1395,7 +1444,7 @@ const sendHTML = `<!DOCTYPE html>
   .seg-group { display: inline-flex; background: var(--surface); border: 1px solid var(--border); padding: 3px; border-radius: 11px; gap: 3px; }
   .seg-btn { border: none; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 700; padding: 6px 14px; border-radius: 8px; cursor: pointer; }
   .seg-btn.active { background: var(--accent); color: #fff; }
-  html.dark .seg-btn.active { color: #0B0F1A; }
+  html.dark .seg-btn.active { color: #FFFFFF; }
   .filter-bar { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 10px; flex-shrink: 0; }
   .chip { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 99px; padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
   .chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
@@ -1443,9 +1492,9 @@ const sendHTML = `<!DOCTYPE html>
       <button class="nav-btn" id="nav-settings" onclick="switchTab('settings')">Settings</button>
     </div>
     <div class="top-actions">
-      <button class="pill-action" onclick="window.open('/local/bubble','_blank','width=160,height=175')">Drop Bubble</button>
+      <button class="pill-action" onclick="fetch('/local/api/open-bubble',{method:'POST'})">Drop Bubble</button>
       <button class="pill-action" onclick="openSaveDir()">Folder</button>
-      <button class="pill-action" onclick="window.open('/local/qr','_blank','width=320,height=390')">Show QR</button>
+      <button class="pill-action" onclick="fetch('/local/api/open-qr',{method:'POST'})">Show QR</button>
     </div>
   </div>
 
@@ -1548,7 +1597,7 @@ const sendHTML = `<!DOCTYPE html>
         <div class="card">
           <div class="card-head">
             <span class="card-title">Paired Devices & Per-Device Permissions</span>
-            <button class="btn sm" onclick="window.open('/local/qr','_blank','width=320,height=390')">+ Pair New Device</button>
+            <button class="btn sm" onclick="fetch('/local/api/open-qr',{method:'POST'})">+ Pair New Device</button>
           </div>
           <div id="devicesList"></div>
         </div>
@@ -2053,8 +2102,8 @@ const approvalHTML = `<!DOCTYPE html>
 <link rel="icon" type="image/png" href="/local/logo.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
-  :root { --bg:#F5F7FB; --surface:#FFFFFF; --surface-2:#EEF2F8; --border:#E2E8F0; --text:#0F172A; --muted:#64748B; --accent:#4F46E5; --accent-soft:#E0E7FF; }
-  html.dark { --bg:#0B0F1A; --surface:#131A2B; --surface-2:#1B253B; --border:#23304A; --text:#F1F5F9; --muted:#94A3B8; --accent:#818CF8; --accent-soft:rgba(129,140,248,0.16); }
+  :root { color-scheme:light; --bg:#F5F7FB; --surface:#FFFFFF; --surface-2:#EEF2F8; --border:#E2E8F0; --text:#0F172A; --muted:#64748B; --accent:#4F46E5; --accent-soft:#E0E7FF; }
+  html.dark { color-scheme:dark; --bg:#0B0F1A; --surface:#131A2B; --surface-2:#1B253B; --border:#23304A; --text:#F8FAFC; --muted:#94A3B8; --accent:#6366F1; --accent-soft:rgba(129,140,248,0.16); }
   * { box-sizing:border-box; }
   body { margin:0; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; align-items:center; justify-content:center; padding:14px; }
   .card { background:var(--surface); border:1px solid var(--border); border-radius:20px; width:100%; padding:22px; box-shadow:0 12px 30px rgba(0,0,0,0.15); text-align:center; }
@@ -2068,7 +2117,7 @@ const approvalHTML = `<!DOCTYPE html>
   .actions { display:flex; gap:10px; }
   .btn { flex:1; border:none; border-radius:11px; padding:10px 14px; font-family:inherit; font-size:13.5px; font-weight:700; cursor:pointer; }
   .btn.accept { background:var(--accent); color:#fff; }
-  html.dark .btn.accept { color:#0B0F1A; }
+  html.dark .btn.accept { color: #FFFFFF; }
   .btn.decline { background:var(--surface-2); color:var(--text); border:1px solid var(--border); }
 </style>
 </head>
@@ -2117,10 +2166,12 @@ const bubbleHTML = `<!DOCTYPE html>
 <link rel="icon" type="image/png" href="/local/logo.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
+  :root { color-scheme:light; --bg:#F5F7FB; }
+  html.dark { color-scheme:dark; --bg:#0B0F1A; }
   * { box-sizing:border-box; user-select:none; }
   body {
     margin:0; height:100vh; display:flex; align-items:center; justify-content:center;
-    background:#0B0F1A; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; overflow:hidden;
+    background:var(--bg,#F5F7FB); font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; overflow:hidden;
   }
   .bubble {
     width:118px; height:118px; border-radius:50%;
@@ -2170,6 +2221,8 @@ b.addEventListener('dragover', e => { e.preventDefault(); b.classList.add('over'
 b.addEventListener('dragleave', () => b.classList.remove('over'));
 b.addEventListener('drop', e => { e.preventDefault(); b.classList.remove('over'); sendFiles(e.dataTransfer.files); });
 document.getElementById('fi').addEventListener('change', e => sendFiles(e.target.files));
+try { window.resizeTo(170, 190); } catch {}
+(async()=>{try{const r=await fetch('/local/api/theme');const d=await r.json();document.documentElement.classList.toggle('dark',!!d.dark);}catch{}})();
 loadTarget(); setInterval(loadTarget, 5000);
 </script>
 </body>

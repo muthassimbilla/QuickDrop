@@ -289,29 +289,28 @@ class _MainShellState extends State<MainShell> {
       appBar: AppBar(
         title: Row(
           children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF4F46E5), Color(0xFF06B6D4)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.asset(
+                'assets/logo.png',
+                width: 34,
+                height: 34,
+                fit: BoxFit.cover,
               ),
-              child: const Icon(Icons.swap_vert_rounded, color: Colors.white, size: 20),
             ),
             const SizedBox(width: 10),
             const Text('QuickDrop LAN', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19)),
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: 'Clipboard Vault',
-            icon: const Icon(Icons.inventory_2_outlined),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => ClipboardVaultScreen(store: widget.store, transferService: widget.transferService)),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: IconButton.filledTonal(
+              tooltip: 'Clipboard History Vault',
+              icon: const Icon(Icons.content_paste_rounded, size: 20),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => ClipboardVaultScreen(store: widget.store, transferService: widget.transferService)),
+              ),
             ),
           ),
         ],

@@ -285,6 +285,18 @@ func OpenFolder(dirPath string) error {
 }
 
 func OpenCompactPopup(url string, width, height int) error {
+	profile := "hub"
+	switch {
+	case strings.Contains(url, "/local/qr"):
+		profile = "qr"
+	case strings.Contains(url, "/local/approval"):
+		profile = "approval"
+	case strings.Contains(url, "/local/bubble"):
+		profile = "bubble"
+	}
+	profileDir := filepath.Join(os.TempDir(), "QuickDropLAN_Win", profile)
+	_ = os.MkdirAll(profileDir, 0o755)
+
 	edgePaths := []string{
 		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
 		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe"),
@@ -292,8 +304,12 @@ func OpenCompactPopup(url string, width, height int) error {
 	for _, edge := range edgePaths {
 		if _, err := os.Stat(edge); err == nil {
 			cmd := exec.Command(edge,
+				"--user-data-dir="+profileDir,
 				"--app="+url,
 				fmt.Sprintf("--window-size=%d,%d", width, height),
+				"--no-first-run",
+				"--no-default-browser-check",
+				"--disable-extensions",
 			)
 			return cmd.Start()
 		}
