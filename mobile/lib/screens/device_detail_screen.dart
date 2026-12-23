@@ -498,6 +498,110 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: 18),
+              Text(
+                'PC Companion Tools',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: () => _capturePcScreenshot(dev),
+                      icon: const Icon(Icons.screenshot_monitor_rounded, size: 19),
+                      label: const Text('PC Screenshot', style: TextStyle(fontWeight: FontWeight.w600)),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: () => _openLinkOnPc(dev),
+                      icon: const Icon(Icons.open_in_browser_rounded, size: 19),
+                      label: const Text('Open Link', style: TextStyle(fontWeight: FontWeight.w600)),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.55)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.settings_remote_rounded, size: 18, color: cs.primary),
+                        const SizedBox(width: 8),
+                        Text(
+                          'PC Media & Volume Remote',
+                          style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        IconButton.filledTonal(
+                          tooltip: 'Previous',
+                          onPressed: () => _runRemote(dev, 'prev_track', 'Previous'),
+                          icon: const Icon(Icons.skip_previous_rounded),
+                        ),
+                        IconButton.filled(
+                          tooltip: 'Play / Pause',
+                          onPressed: () => _runRemote(dev, 'play_pause', 'Play/Pause'),
+                          icon: const Icon(Icons.play_arrow_rounded),
+                        ),
+                        IconButton.filledTonal(
+                          tooltip: 'Next',
+                          onPressed: () => _runRemote(dev, 'next_track', 'Next'),
+                          icon: const Icon(Icons.skip_next_rounded),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        IconButton.outlined(
+                          tooltip: 'Volume Down',
+                          onPressed: () => _runRemote(dev, 'vol_down', 'Volume Down'),
+                          icon: const Icon(Icons.volume_down_rounded),
+                        ),
+                        IconButton.outlined(
+                          tooltip: 'Mute',
+                          onPressed: () => _runRemote(dev, 'vol_mute', 'Mute'),
+                          icon: const Icon(Icons.volume_off_rounded),
+                        ),
+                        IconButton.outlined(
+                          tooltip: 'Volume Up',
+                          onPressed: () => _runRemote(dev, 'vol_up', 'Volume Up'),
+                          icon: const Icon(Icons.volume_up_rounded),
+                        ),
+                        IconButton.outlined(
+                          tooltip: 'Lock PC',
+                          onPressed: () => _runRemote(dev, 'lock_screen', 'Lock PC'),
+                          icon: const Icon(Icons.lock_rounded),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         );
@@ -519,81 +623,6 @@ class _DetailActionTile extends StatelessWidget {
     required this.onTap,
   });
 
-
-  Future<void> _runRemote(SavedDevice dev, String action, String label) async {
-    if (!await _ensureReady(dev)) return;
-    HapticFeedback.lightImpact();
-    try {
-      await widget.transferService.sendRemoteCommand(dev, action);
-    } catch (e) {
-      if (!mounted) return;
-      await AppDialog.warning(
-        context,
-        title: 'Permission Required',
-        message: e.toString().replaceFirst('Exception: ', ''),
-      );
-    }
-  }
-
-  Future<void> _capturePcScreenshot(SavedDevice dev) async {
-    if (!await _ensureReady(dev)) return;
-    try {
-      final f = await widget.transferService.requestPcScreenshot(dev);
-      if (!mounted) return;
-      await AppDialog.success(
-        context,
-        title: 'PC Screenshot Saved',
-        message: 'Saved to QuickDrop/Photos as ${f.uri.pathSegments.last}.',
-      );
-    } catch (e) {
-      if (!mounted) return;
-      await AppDialog.warning(
-        context,
-        title: 'Screenshot Not Allowed',
-        message: e.toString().replaceFirst('Exception: ', ''),
-      );
-    }
-  }
-
-  Future<void> _openLinkOnPc(SavedDevice dev) async {
-    if (!await _ensureReady(dev)) return;
-    final clip = await Clipboard.getData(Clipboard.kTextPlain);
-    final prefill = (clip?.text ?? '').trim();
-    final ctrl = TextEditingController(
-      text: (prefill.startsWith('http://') || prefill.startsWith('https://')) ? prefill : '',
-    );
-    if (!mounted) return;
-    final url = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        title: Text('Open Link on ${dev.name}', style: const TextStyle(fontWeight: FontWeight.w700)),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Website URL',
-            hintText: 'https://...',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Open on PC')),
-        ],
-      ),
-    );
-    if (url == null || url.isEmpty) return;
-    try {
-      await widget.transferService.sendOpenLink(dev, url);
-      if (!mounted) return;
-      await AppDialog.success(context, title: 'Link Opened', message: 'Opened link in ${dev.name} browser.');
-    } catch (e) {
-      if (!mounted) return;
-      await AppDialog.warning(context, title: 'Cannot Open Link', message: e.toString().replaceFirst('Exception: ', ''));
-    }
-  }
 
   @override
   Widget build(BuildContext context) {

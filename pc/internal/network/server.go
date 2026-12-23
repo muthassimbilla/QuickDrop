@@ -620,13 +620,13 @@ func (s *Server) handleLocalQRPNG(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/x-icon")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = w.Write(brand.ICOBytes)
+	_, _ = w.Write(brand.FaviconICO)
 }
 
 func (s *Server) handleLogoPNG(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = w.Write(brand.PNGBytes)
+	_, _ = w.Write(brand.LogoPNG)
 }
 
 func (s *Server) handleLocalQRPage(w http.ResponseWriter, r *http.Request) {
