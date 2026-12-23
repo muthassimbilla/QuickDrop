@@ -8,6 +8,7 @@ import 'native_bridge.dart';
 class DeviceStore extends ChangeNotifier {
   static const _kSettingsKey = 'qd_settings_v1';
   static const _kDevicesKey = 'qd_devices_v1';
+  static const _kClipKey = 'qd_clip_vault_v1';
 
   SharedPreferences? _prefs;
   bool isInitialized = false;
@@ -15,6 +16,7 @@ class DeviceStore extends ChangeNotifier {
   AppSettings settings = AppSettings(deviceId: 'phone-init', deviceName: 'My Phone');
   final List<SavedDevice> devices = [];
   final List<PendingIncomingApproval> pendingApprovals = [];
+  final List<ClipboardHistoryItem> clipboardHistory = [];
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
@@ -52,6 +54,11 @@ class DeviceStore extends ChangeNotifier {
       devices
         ..clear()
         ..addAll(list.map(SavedDevice.fromJson));
+    }
+    final rawClips = _prefs!.getString(_kClipKey);
+    if (rawClips != null) {
+      final cl = (jsonDecode(rawClips) as List).cast<Map<String, dynamic>>();
+      clipboardHistory..clear()..addAll(cl.map(ClipboardHistoryItem.fromJson));
     }
     isInitialized = true;
     notifyListeners();
@@ -128,6 +135,31 @@ class DeviceStore extends ChangeNotifier {
 
   void removePendingApproval(String transferId) {
     pendingApprovals.removeWhere((a) => a.transferId == transferId);
+    notifyListeners();
+  }
+
+  void resolvePendingApproval(String transferId, bool accept) {
+    final idx = pendingApprovals.indexWhere((a) => a.transferId == transferId);
+    if (idx >= 0) {
+      pendingApprovals[idx].decide(accept);
+    }
+  }
+
+  Future<void> addClipboardHistory(ClipboardHistoryItem item) async {
+    if (!settings.saveClipboardHistory) return;
+    clipboardHistory.insert(0, item);
+    if (clipboardHistory.length > 30) {
+      clipboardHistory.removeRange(30, clipboardHistory.length);
+    }
+    if (_prefs != null) {
+      await _prefs!.setString(_kClipKey, jsonEncode(clipboardHistory.map((e) => e.toJson()).toList()));
+    }
+    notifyListeners();
+  }
+
+  Future<void> clearClipboardHistory() async {
+    clipboardHistory.clear();
+    if (_prefs != null) await _prefs!.remove(_kClipKey);
     notifyListeners();
   }
 }

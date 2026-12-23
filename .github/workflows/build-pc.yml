@@ -32,13 +32,15 @@ jobs:
         id: meta
         run: |
           VER="v1.2.${{ github.run_number }}"
-          EXE="QuickDrop-PC-${VER}.exe"
+          EXE="QuickDrop-PC-Portable-${VER}.exe"
+          SETUP="QuickDrop-PC-Setup-${VER}.exe"
           ERR="QuickDrop-PC-${VER}-error.txt"
           echo "version=$VER" >> $GITHUB_OUTPUT
           echo "exe_name=$EXE" >> $GITHUB_OUTPUT
+          echo "setup_name=$SETUP" >> $GITHUB_OUTPUT
           echo "err_file=$ERR" >> $GITHUB_OUTPUT
 
-      - name: Cross-Compile Windows Release EXE (Ultra-Fast)
+      - name: Cross-Compile Windows EXE & Build NSIS Installer Setup
         env:
           CGO_ENABLED: 0
           GOOS: windows
@@ -46,13 +48,14 @@ jobs:
         run: |
           VER="${{ steps.meta.outputs.version }}"
           EXE="${{ steps.meta.outputs.exe_name }}"
+          SETUP="${{ steps.meta.outputs.setup_name }}"
           ERR="${{ steps.meta.outputs.err_file }}"
           set -o pipefail
           (
-            GOOS=linux GOARCH=amd64 go run github.com/akavel/rsrc@latest -arch amd64 -ico assets/quickdrop.ico -o rsrc_windows_amd64.syso &&             go mod tidy &&             go build -trimpath -ldflags="-H windowsgui -s -w -X main.AppVersion=${VER}" -o "${EXE}" .
+            GOOS=linux GOARCH=amd64 go run github.com/akavel/rsrc@latest -arch amd64 -ico assets/quickdrop.ico -o rsrc_windows_amd64.syso &&             go mod tidy &&             go build -trimpath -ldflags="-H windowsgui -s -w -X main.AppVersion=${VER}" -o "${EXE}" . &&             sudo apt-get update -qq && sudo apt-get install -y -qq nsis &&             makensis -DVERSION="${VER}" -DEXE_PATH="${EXE}" -DOUT_SETUP="${SETUP}" installer.nsi
           ) 2>&1 | tee "${ERR}"
 
-      - name: Send Release EXE to Telegram (0 MB GitHub Artifact Storage)
+      - name: Send Windows Installer Setup & Portable EXE to Telegram
         if: success() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -60,11 +63,17 @@ jobs:
         run: |
           VER="${{ steps.meta.outputs.version }}"
           EXE="${{ steps.meta.outputs.exe_name }}"
-          CAPTION="Project: QuickDrop LAN (PC)
+          SETUP="${{ steps.meta.outputs.setup_name }}"
+          CAP_SETUP="Project: QuickDrop LAN (PC Installer)
+          Version: ${VER}
+          File: ${SETUP}
+          Status: Windows Setup Installer Ready"
+          curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAP_SETUP}" -F "document=@${SETUP}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
+          CAP_PORT="Project: QuickDrop LAN (PC Portable)
           Version: ${VER}
           File: ${EXE}
-          Status: Ultra-Fast Release Build Successful"
-          curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAPTION}" -F "document=@${EXE}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
+          Status: Portable Release Ready"
+          curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAP_PORT}" -F "document=@${EXE}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
 
       - name: Send Error Log TXT to Telegram on Failure
         if: failure() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''

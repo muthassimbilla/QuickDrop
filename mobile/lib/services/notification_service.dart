@@ -3,14 +3,59 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 class NotificationService {
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
+  static void Function(String transferId, bool accept)? _onApprovalAction;
 
-  static Future<void> init() async {
+  static Future<void> init({void Function(String transferId, bool accept)? onApprovalAction}) async {
+    _onApprovalAction = onApprovalAction;
     if (_initialized) return;
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
     const iosInit = DarwinInitializationSettings();
     const initSettings = InitializationSettings(android: androidInit, iOS: iosInit);
-    await _plugin.initialize(initSettings);
+    await _plugin.initialize(
+      initSettings,
+      onDidReceiveNotificationResponse: (resp) {
+        final actionId = resp.actionId ?? '';
+        final payload = resp.payload ?? '';
+        if (payload.isEmpty) return;
+        if (actionId == 'qd_accept') {
+          _onApprovalAction?.call(payload, true);
+        } else if (actionId == 'qd_decline') {
+          _onApprovalAction?.call(payload, false);
+        }
+      },
+    );
     _initialized = true;
+  }
+
+  static Future<void> showIncomingApproval({
+    required String transferId,
+    required String deviceName,
+    required String fileName,
+    required String sizeText,
+  }) async {
+    if (!_initialized) return;
+    final nid = transferId.hashCode.abs().remainder(80000) + 10000;
+    const androidDetails = AndroidNotificationDetails(
+      'quickdrop_approvals',
+      'Incoming File Approvals',
+      channelDescription: 'High-priority popup notifications to Accept or Decline incoming files even when app is closed',
+      importance: Importance.max,
+      priority: Priority.max,
+      fullScreenIntent: true,
+      category: AndroidNotificationCategory.call,
+      actions: <AndroidNotificationAction>[
+        AndroidNotificationAction('qd_accept', 'Accept', showsUserInterface: false, cancelNotification: true),
+        AndroidNotificationAction('qd_decline', 'Decline', showsUserInterface: false, cancelNotification: true),
+      ],
+    );
+    const details = NotificationDetails(android: androidDetails, iOS: DarwinNotificationDetails());
+    await _plugin.show(
+      nid,
+      'Incoming File from $deviceName',
+      '$fileName ($sizeText) — Tap Accept or Decline',
+      details,
+      payload: transferId,
+    );
   }
 
   static Future<void> showInfo(String title, String body) async {

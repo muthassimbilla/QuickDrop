@@ -78,6 +78,24 @@ class NativeBridge {
     }
   }
 
+  static Future<bool> openUrl(String url) async {
+    try {
+      return await _ch.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
+    } catch (_) { return false; }
+  }
+
+  static Future<bool> startBackgroundService() async {
+    try {
+      return await _ch.invokeMethod<bool>('startBackgroundService') ?? false;
+    } catch (_) { return false; }
+  }
+
+  static Future<bool> stopBackgroundService() async {
+    try {
+      return await _ch.invokeMethod<bool>('stopBackgroundService') ?? false;
+    } catch (_) { return false; }
+  }
+
   static Future<bool> setClipboardImage(String filePath) async {
     try {
       return await _ch.invokeMethod<bool>('setClipboardImage', {'path': filePath}) ?? false;

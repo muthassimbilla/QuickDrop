@@ -58,3 +58,23 @@ func WriteClipboardImage(imgBytes []byte) error {
 }
 
 func AcquireSingleInstance() bool { return true }
+
+func OpenFile(filePath string) error {
+	return OpenFolder(filePath)
+}
+
+func LocateFile(filePath string) error {
+	return OpenFolder(filePath)
+}
+
+func OpenURL(rawURL string) error {
+	return OpenFolder(rawURL)
+}
+
+func CaptureScreenshotPNG() ([]byte, error) {
+	return nil, fmt.Errorf("screenshot capture is only supported on Windows")
+}
+
+func SendMediaKey(action string) error {
+	return fmt.Errorf("remote media control is only supported on Windows")
+}

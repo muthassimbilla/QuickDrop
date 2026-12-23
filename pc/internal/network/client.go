@@ -16,7 +16,7 @@ import (
 	"quickdrop-pc/internal/storage"
 )
 
-const outboundChunkSize = 2 * 1024 * 1024 // 2 MB chunks
+const outboundChunkSize = 512 * 1024 // 512 KB chunks for silky-smooth progress
 
 func (s *Server) SendTextToDevice(deviceID, text string) error {
 	c := s.cfg.Get()
@@ -52,7 +52,6 @@ func (s *Server) SendTextToDevice(deviceID, text string) error {
 	return nil
 }
 
-// SendPathToDevice sends either a single file or an entire folder (preserving exact folder structure) to Phone or PC.
 func (s *Server) SendPathToDevice(deviceID, localPath string) error {
 	info, err := os.Stat(localPath)
 	if err != nil {
@@ -116,14 +115,19 @@ func (s *Server) sendSingleFile(deviceID, filePath, relPath string, isFolder boo
 	transferID := fmt.Sprintf("%s-%d-%d", c.DeviceID, time.Now().UnixNano(), totalSize)
 
 	var expectedHash string
-	if totalSize <= 200*1024*1024 {
+	if totalSize <= 50*1024*1024 {
 		expectedHash, _ = storage.ComputeFileSHA256(filePath)
 	}
 
 	s.beginActiveTransfer()
 	defer s.endActiveTransfer()
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	transport := &http.Transport{
+		MaxIdleConns:        4,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	client := &http.Client{Timeout: 65 * time.Second, Transport: transport}
 
 	// 1. Init / Resume handshake
 	initPayload, _ := json.Marshal(map[string]any{
@@ -165,14 +169,19 @@ func (s *Server) sendSingleFile(deviceID, filePath, relPath string, isFolder boo
 		IsFolder:      isFolder,
 		TotalSize:     totalSize,
 		ReceivedBytes: offset,
+		FinalPath:     filePath,
 		Status:        "in_progress",
 	})
 
-	// 2. Stream 2 MB chunks from offset
+	// 2. Stream 512 KB chunks over keep-alive connection with smooth EMA speed
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return err
 	}
 	buf := make([]byte, outboundChunkSize)
+	startTime := time.Now()
+	lastBroadcast := time.Time{}
+	var sessionSent int64
+
 	for offset < totalSize {
 		n, readErr := f.Read(buf)
 		if n > 0 {
@@ -185,6 +194,7 @@ func (s *Server) sendSingleFile(deviceID, filePath, relPath string, isFolder boo
 				creq.Header.Set("X-Auth-Token", dev.Token)
 				cresp, cerr := client.Do(creq)
 				if cerr == nil && cresp.StatusCode == http.StatusOK {
+					_, _ = io.Copy(io.Discard, cresp.Body)
 					_ = cresp.Body.Close()
 					lastErr = nil
 					break
@@ -193,35 +203,50 @@ func (s *Server) sendSingleFile(deviceID, filePath, relPath string, isFolder boo
 					_ = cresp.Body.Close()
 				}
 				lastErr = cerr
-				time.Sleep(1 * time.Second)
+				time.Sleep(800 * time.Millisecond)
 			}
 			if lastErr != nil {
 				s.resumer.MarkFailed(transferID, "Connection lost mid-transfer.")
 				return fmt.Errorf("upload interrupted: %w", lastErr)
 			}
 			offset += int64(n)
+			sessionSent += int64(n)
 			pct := 0.0
 			if totalSize > 0 {
 				pct = (float64(offset) / float64(totalSize)) * 100.0
 			}
-			s.resumer.UpsertOutbound(storage.TransferState{
+			elapsed := time.Since(startTime).Seconds()
+			speedBPS := 0.0
+			if elapsed > 0.05 {
+				speedBPS = float64(sessionSent) / elapsed
+			}
+
+			s.resumer.UpsertOutboundProgress(storage.TransferState{
 				ID:            transferID,
 				DeviceID:      dev.ID,
 				DeviceName:    dev.Name,
 				FileName:      fileName,
+				RelPath:       relPath,
+				IsFolder:      isFolder,
 				TotalSize:     totalSize,
 				ReceivedBytes: offset,
+				FinalPath:     filePath,
 				Status:        "in_progress",
 			})
-			s.broadcast(ProgressEvent{
-				Type:          "progress",
-				TransferID:    transferID,
-				FileName:      fileName,
-				ReceivedBytes: offset,
-				TotalSize:     totalSize,
-				Percent:       pct,
-				Status:        "in_progress",
-			})
+
+			if time.Since(lastBroadcast) >= 120*time.Millisecond || offset >= totalSize {
+				lastBroadcast = time.Now()
+				s.broadcast(ProgressEvent{
+					Type:          "progress",
+					TransferID:    transferID,
+					FileName:      fileName,
+					ReceivedBytes: offset,
+					TotalSize:     totalSize,
+					Percent:       pct,
+					SpeedBPS:      speedBPS,
+					Status:        "in_progress",
+				})
+			}
 		}
 		if readErr == io.EOF {
 			break
@@ -250,8 +275,20 @@ func (s *Server) sendSingleFile(deviceID, filePath, relPath string, isFolder boo
 		DeviceID:      dev.ID,
 		DeviceName:    dev.Name,
 		FileName:      fileName,
+		RelPath:       relPath,
+		IsFolder:      isFolder,
 		TotalSize:     totalSize,
 		ReceivedBytes: totalSize,
+		FinalPath:     filePath,
+		Status:        "completed",
+	})
+	s.broadcast(ProgressEvent{
+		Type:          "progress",
+		TransferID:    transferID,
+		FileName:      fileName,
+		ReceivedBytes: totalSize,
+		TotalSize:     totalSize,
+		Percent:       100,
 		Status:        "completed",
 	})
 	if !isFolder {

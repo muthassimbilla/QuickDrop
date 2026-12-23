@@ -35,6 +35,8 @@ var (
 	procEmptyClipboard     = user32.NewProc("EmptyClipboard")
 	procSetClipboardData   = user32.NewProc("SetClipboardData")
 	procGetClipboardData   = user32.NewProc("GetClipboardData")
+	procKeybdEvent         = user32.NewProc("keybd_event")
+	procLockWorkStation    = user32.NewProc("LockWorkStation")
 )
 
 func SetKeepAwake(enable bool) {
@@ -319,4 +321,80 @@ func AcquireSingleInstance() bool {
 	}
 	singleInstanceHandle = h
 	return true
+}
+
+func OpenFile(filePath string) error {
+	clean := filepath.Clean(filePath)
+	cmd := exec.Command("cmd", "/c", "start", "", clean)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
+	return cmd.Start()
+}
+
+func LocateFile(filePath string) error {
+	clean := filepath.Clean(filePath)
+	return exec.Command("explorer.exe", "/select,"+clean).Start()
+}
+
+func OpenURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
+		return fmt.Errorf("only http/https URLs are allowed")
+	}
+	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", trimmed)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
+	return cmd.Start()
+}
+
+func CaptureScreenshotPNG() ([]byte, error) {
+	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("qd_screen_%d.png", os.Getpid()))
+	_ = os.Remove(tmpFile)
+	ps := fmt.Sprintf(`
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+$bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose()
+$bmp.Dispose()
+`, strings.ReplaceAll(tmpFile, "'", "''"))
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("screenshot capture failed: %w", err)
+	}
+	data, err := os.ReadFile(tmpFile)
+	_ = os.Remove(tmpFile)
+	if err != nil || len(data) == 0 {
+		return nil, fmt.Errorf("screenshot file was empty")
+	}
+	return data, nil
+}
+
+func SendMediaKey(action string) error {
+	const keyEventKeyUp = 0x0002
+	var vk uintptr
+	switch action {
+	case "vol_up":
+		vk = 0xAF
+	case "vol_down":
+		vk = 0xAE
+	case "vol_mute":
+		vk = 0xAD
+	case "play_pause":
+		vk = 0xB3
+	case "next_track":
+		vk = 0xB0
+	case "prev_track":
+		vk = 0xB1
+	case "lock_screen":
+		procLockWorkStation.Call()
+		return nil
+	default:
+		return fmt.Errorf("unsupported remote command: %s", action)
+	}
+	procKeybdEvent.Call(vk, 0, 0, 0)
+	procKeybdEvent.Call(vk, 0, keyEventKeyUp, 0)
+	return nil
 }

@@ -115,6 +115,9 @@ class AppSettings {
   bool autoOrganize;
   bool keepAwake;
   bool confirmBeforeClipboardSend;
+  bool autoOpenLinks;
+  bool saveClipboardHistory;
+  bool backgroundReceiverService;
   String duplicatePolicy; // "auto_rename", "overwrite", "skip"
   String themeMode; // "system", "light", "dark"
 
@@ -126,6 +129,9 @@ class AppSettings {
     this.autoOrganize = true,
     this.keepAwake = true,
     this.confirmBeforeClipboardSend = true,
+    this.autoOpenLinks = true,
+    this.saveClipboardHistory = true,
+    this.backgroundReceiverService = true,
     this.duplicatePolicy = 'auto_rename',
     this.themeMode = 'system',
   });
@@ -138,6 +144,9 @@ class AppSettings {
         'auto_organize': autoOrganize,
         'keep_awake': keepAwake,
         'confirm_before_clipboard_send': confirmBeforeClipboardSend,
+        'auto_open_links': autoOpenLinks,
+        'save_clipboard_history': saveClipboardHistory,
+        'background_receiver_service': backgroundReceiverService,
         'duplicate_policy': duplicatePolicy,
         'theme_mode': themeMode,
       };
@@ -150,7 +159,51 @@ class AppSettings {
         autoOrganize: j['auto_organize'] ?? true,
         keepAwake: j['keep_awake'] ?? true,
         confirmBeforeClipboardSend: j['confirm_before_clipboard_send'] ?? true,
+        autoOpenLinks: j['auto_open_links'] ?? true,
+        saveClipboardHistory: j['save_clipboard_history'] ?? true,
+        backgroundReceiverService: j['background_receiver_service'] ?? true,
         duplicatePolicy: j['duplicate_policy'] ?? 'auto_rename',
         themeMode: j['theme_mode'] ?? 'system',
+      );
+}
+
+
+class ClipboardHistoryItem {
+  final String id;
+  final String type; // "text" or "image"
+  final String text;
+  final String imagePath;
+  final String deviceName;
+  final String direction; // "receive" or "send"
+  final String timestamp;
+
+  ClipboardHistoryItem({
+    required this.id,
+    required this.type,
+    this.text = '',
+    this.imagePath = '',
+    required this.deviceName,
+    required this.direction,
+    required this.timestamp,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'type': type,
+        'text': text,
+        'image_path': imagePath,
+        'device_name': deviceName,
+        'direction': direction,
+        'timestamp': timestamp,
+      };
+
+  factory ClipboardHistoryItem.fromJson(Map<String, dynamic> j) => ClipboardHistoryItem(
+        id: j['id'] ?? '',
+        type: j['type'] ?? 'text',
+        text: j['text'] ?? '',
+        imagePath: j['image_path'] ?? '',
+        deviceName: j['device_name'] ?? 'Device',
+        direction: j['direction'] ?? 'receive',
+        timestamp: j['timestamp'] ?? '',
       );
 }

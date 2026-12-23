@@ -55,6 +55,22 @@ class MainActivity : FlutterActivity() {
                     val path = call.argument<String>("path") ?: ""
                     result.success(writeClipboardImageFromFile(path))
                 }
+                "openUrl" -> {
+                    val url = call.argument<String>("url") ?: ""
+                    result.success(openUrlNative(url))
+                }
+                "startBackgroundService" -> {
+                    try {
+                        QuickDropBackgroundService.start(applicationContext)
+                        result.success(true)
+                    } catch (_: Exception) { result.success(false) }
+                }
+                "stopBackgroundService" -> {
+                    try {
+                        QuickDropBackgroundService.stop(applicationContext)
+                        result.success(true)
+                    } catch (_: Exception) { result.success(false) }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -204,6 +220,18 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun openUrlNative(url: String): Boolean {
+        return try {
+            val trimmed = url.trim()
+            if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return false
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            true
+        } catch (_: Exception) { false }
     }
 
     private fun getNativeDeviceInfo(): Map<String, String> {

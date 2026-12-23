@@ -18,32 +18,39 @@ const (
 )
 
 type TrustedDevice struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	DeviceType string `json:"device_type"` // "phone" or "pc"
-	Token      string `json:"token"`
-	Trusted    bool   `json:"trusted"` // Per-device Auto-Accept toggle
-	LastIP     string `json:"last_ip"`
-	LastPort   int    `json:"last_port"`
-	PairedAt   string `json:"paired_at"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	DeviceType        string `json:"device_type"` // "phone" or "pc"
+	Token             string `json:"token"`
+	Trusted           bool   `json:"trusted"`            // Per-device Auto-Accept toggle
+	RemoteAllowed     bool   `json:"remote_allowed"`     // Per-device PC Remote Media/Volume/Lock permission
+	ScreenshotAllowed bool   `json:"screenshot_allowed"` // Per-device PC Screenshot request permission
+	LastIP            string `json:"last_ip"`
+	LastPort          int    `json:"last_port"`
+	PairedAt          string `json:"paired_at"`
 }
 
 type Settings struct {
-	DeviceID         string                   `json:"device_id"`
-	DeviceName       string                   `json:"device_name"`
-	Port             int                      `json:"port"`
-	DiscoveryPort    int                      `json:"discovery_port"`
-	SaveDir          string                   `json:"save_dir"`
-	StartWithWindows bool                     `json:"start_with_windows"`
-	ContextMenu      bool                     `json:"context_menu"`
-	GlobalAutoAccept bool                     `json:"global_auto_accept"`
-	AutoCopyText     bool                     `json:"auto_copy_text"`
-	AutoOrganize     bool                     `json:"auto_organize"`
-	KeepAwake        bool                     `json:"keep_awake"`
-	SoundEnabled     bool                     `json:"sound_enabled"`
-	DuplicatePolicy  string                   `json:"duplicate_policy"`
-	PairToken        string                   `json:"pair_token"`
-	TrustedDevices   map[string]TrustedDevice `json:"trusted_devices"`
+	DeviceID             string                   `json:"device_id"`
+	DeviceName           string                   `json:"device_name"`
+	Port                 int                      `json:"port"`
+	DiscoveryPort        int                      `json:"discovery_port"`
+	SaveDir              string                   `json:"save_dir"`
+	StartWithWindows     bool                     `json:"start_with_windows"`
+	ContextMenu          bool                     `json:"context_menu"`
+	GlobalAutoAccept     bool                     `json:"global_auto_accept"`
+	AutoCopyText         bool                     `json:"auto_copy_text"`
+	AutoOpenLinks        bool                     `json:"auto_open_links"`
+	SaveClipboardHistory bool                     `json:"save_clipboard_history"`
+	AllowRemoteControl   bool                     `json:"allow_remote_control"`
+	AllowScreenshot      bool                     `json:"allow_screenshot"`
+	FloatingBubble       bool                     `json:"floating_bubble"`
+	AutoOrganize         bool                     `json:"auto_organize"`
+	KeepAwake            bool                     `json:"keep_awake"`
+	SoundEnabled         bool                     `json:"sound_enabled"`
+	DuplicatePolicy      string                   `json:"duplicate_policy"`
+	PairToken            string                   `json:"pair_token"`
+	TrustedDevices       map[string]TrustedDevice `json:"trusted_devices"`
 }
 
 type Store struct {
@@ -88,21 +95,26 @@ func Load() (*Store, error) {
 	}
 
 	defaults := Settings{
-		DeviceID:         "pc-" + randomHex(6),
-		DeviceName:       host,
-		Port:             53317,
-		DiscoveryPort:    53318,
-		SaveDir:          defaultSaveDir(),
-		StartWithWindows: true,
-		ContextMenu:      true,
-		GlobalAutoAccept: true,
-		AutoCopyText:     true,
-		AutoOrganize:     true,
-		KeepAwake:        true,
-		SoundEnabled:     true,
-		DuplicatePolicy:  DuplicateAutoRename,
-		PairToken:        randomHex(16),
-		TrustedDevices:   make(map[string]TrustedDevice),
+		DeviceID:             "pc-" + randomHex(6),
+		DeviceName:           host,
+		Port:                 53317,
+		DiscoveryPort:        53318,
+		SaveDir:              defaultSaveDir(),
+		StartWithWindows:     true,
+		ContextMenu:          true,
+		GlobalAutoAccept:     true,
+		AutoCopyText:         true,
+		AutoOpenLinks:        true,
+		SaveClipboardHistory: true,
+		AllowRemoteControl:   false,
+		AllowScreenshot:      true,
+		FloatingBubble:       false,
+		AutoOrganize:         true,
+		KeepAwake:            true,
+		SoundEnabled:         true,
+		DuplicatePolicy:      DuplicateAutoRename,
+		PairToken:            randomHex(16),
+		TrustedDevices:       make(map[string]TrustedDevice),
 	}
 
 	s := &Store{
@@ -182,6 +194,9 @@ func (s *Store) UpsertDevice(dev TrustedDevice) error {
 			if dev.PairedAt == "" {
 				dev.PairedAt = existing.PairedAt
 			}
+			// Preserve explicit remote/screenshot permissions on reconnect
+			dev.RemoteAllowed = existing.RemoteAllowed
+			dev.ScreenshotAllowed = existing.ScreenshotAllowed
 		} else if dev.PairedAt == "" {
 			dev.PairedAt = time.Now().Format(time.RFC3339)
 		}
@@ -193,6 +208,17 @@ func (s *Store) SetDeviceTrusted(id string, trusted bool) error {
 	return s.Update(func(cfg *Settings) {
 		if dev, ok := cfg.TrustedDevices[id]; ok {
 			dev.Trusted = trusted
+			cfg.TrustedDevices[id] = dev
+		}
+	})
+}
+
+func (s *Store) SetDevicePermissions(id string, trusted, remoteAllowed, screenshotAllowed bool) error {
+	return s.Update(func(cfg *Settings) {
+		if dev, ok := cfg.TrustedDevices[id]; ok {
+			dev.Trusted = trusted
+			dev.RemoteAllowed = remoteAllowed
+			dev.ScreenshotAllowed = screenshotAllowed
 			cfg.TrustedDevices[id] = dev
 		}
 	})
@@ -214,7 +240,6 @@ func (s *Store) IsAuthorized(deviceID, token string) (bool, bool) {
 	if ok && dev.Token == token {
 		return true, globalAuto && dev.Trusted
 	}
-	// Auto-heal if the device still presents the active PC pair token (e.g. after reinstall/reset)
 	if deviceID != "" && pairTok != "" && token == pairTok {
 		_ = s.UpsertDevice(TrustedDevice{
 			ID:         deviceID,

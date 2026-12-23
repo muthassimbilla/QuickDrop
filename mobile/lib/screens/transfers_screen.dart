@@ -14,7 +14,19 @@ class TransfersScreen extends StatefulWidget {
 }
 
 class _TransfersScreenState extends State<TransfersScreen> {
-  String _filter = 'receive'; // 'receive' or 'send'
+  String _dirFilter = 'receive'; // 'receive' or 'send'
+  String _catFilter = 'all';
+
+  static const _categories = [
+    ('all', 'All'),
+    ('photos', 'Photos'),
+    ('videos', 'Videos'),
+    ('documents', 'Documents'),
+    ('programs', 'Programs'),
+    ('archives', 'Archives'),
+    ('audio', 'Audio'),
+    ('folders', 'Folders'),
+  ];
 
   String _fmtBytes(int bytes) {
     if (bytes < 1024) return '$bytes B';
@@ -29,31 +41,36 @@ class _TransfersScreenState extends State<TransfersScreen> {
     return '${bps.toStringAsFixed(0)} B/s';
   }
 
-  ({IconData icon, Color color, String badge}) _fileTypeMeta(TransferItem t) {
-    if (t.isFolder) return (icon: Icons.folder_rounded, color: Colors.orange, badge: 'FOLDER');
-    final ext = t.fileName.contains('.') ? t.fileName.split('.').last.toLowerCase() : '';
-    if (const {'jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'bmp'}.contains(ext)) {
-      return (icon: Icons.image_rounded, color: Colors.blue, badge: ext.toUpperCase());
+  ({String cat, IconData icon, Color color, String badge}) _fileTypeMeta(TransferItem t) {
+    if (t.isFolder) {
+      return (cat: 'folders', icon: Icons.folder_rounded, color: const Color(0xFFD97706), badge: 'FOLDER');
     }
-    if (const {'mp4', 'mkv', 'mov', 'avi', 'webm', '3gp'}.contains(ext)) {
-      return (icon: Icons.movie_rounded, color: Colors.purple, badge: ext.toUpperCase());
+    final ext = t.fileName.contains('.') ? t.fileName.split('.').last.toLowerCase() : '';
+    if (const {'jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'bmp', 'svg'}.contains(ext)) {
+      return (cat: 'photos', icon: Icons.image_rounded, color: const Color(0xFF2563EB), badge: ext.toUpperCase());
+    }
+    if (const {'mp4', 'mkv', 'mov', 'avi', 'webm', '3gp', 'm4v'}.contains(ext)) {
+      return (cat: 'videos', icon: Icons.movie_rounded, color: const Color(0xFF9333EA), badge: ext.toUpperCase());
     }
     if (const {'mp3', 'wav', 'flac', 'm4a', 'ogg', 'aac'}.contains(ext)) {
-      return (icon: Icons.audiotrack_rounded, color: Colors.pink, badge: ext.toUpperCase());
+      return (cat: 'audio', icon: Icons.audiotrack_rounded, color: const Color(0xFFDB2777), badge: ext.toUpperCase());
     }
     if (ext == 'pdf') {
-      return (icon: Icons.picture_as_pdf_rounded, color: Colors.redAccent, badge: 'PDF');
+      return (cat: 'documents', icon: Icons.picture_as_pdf_rounded, color: const Color(0xFFEF4444), badge: 'PDF');
     }
     if (const {'zip', 'rar', '7z', 'tar', 'gz'}.contains(ext)) {
-      return (icon: Icons.folder_zip_rounded, color: Colors.amber.shade700, badge: ext.toUpperCase());
+      return (cat: 'archives', icon: Icons.folder_zip_rounded, color: const Color(0xFFB45309), badge: ext.toUpperCase());
     }
-    if (const {'apk', 'xapk', 'exe', 'msi'}.contains(ext)) {
-      return (icon: Icons.android_rounded, color: Colors.green, badge: ext.toUpperCase());
+    if (const {'exe', 'msi', 'msix', 'appx', 'bat', 'cmd', 'ps1', 'iso', 'dmg', 'deb', 'rpm'}.contains(ext)) {
+      return (cat: 'programs', icon: Icons.desktop_windows_rounded, color: const Color(0xFF059669), badge: ext.toUpperCase());
     }
-    if (const {'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv'}.contains(ext)) {
-      return (icon: Icons.description_rounded, color: Colors.indigo, badge: ext.toUpperCase());
+    if (const {'apk', 'xapk', 'apks', 'aab'}.contains(ext)) {
+      return (cat: 'programs', icon: Icons.android_rounded, color: const Color(0xFF10B981), badge: ext.toUpperCase());
     }
-    return (icon: Icons.insert_drive_file_rounded, color: Colors.teal, badge: ext.isEmpty ? 'FILE' : ext.toUpperCase());
+    if (const {'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv', 'md', 'rtf'}.contains(ext)) {
+      return (cat: 'documents', icon: Icons.description_rounded, color: const Color(0xFF4F46E5), badge: ext.toUpperCase());
+    }
+    return (cat: 'other', icon: Icons.insert_drive_file_rounded, color: const Color(0xFF64748B), badge: ext.isEmpty ? 'FILE' : ext.toUpperCase());
   }
 
   Future<void> _openFile(BuildContext context, TransferItem t) async {
@@ -73,7 +90,7 @@ class _TransfersScreenState extends State<TransfersScreen> {
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        icon: const Icon(Icons.folder_open_rounded, size: 34),
+        icon: Icon(Icons.folder_open_rounded, size: 34, color: Theme.of(ctx).colorScheme.primary),
         title: const Text('Saved File Location', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w700)),
         content: SelectableText(
           t.filePath,
@@ -122,12 +139,15 @@ class _TransfersScreenState extends State<TransfersScreen> {
         final all = widget.transferService.queue;
         final recvList = all.where((t) => t.direction == 'receive').toList();
         final sentList = all.where((t) => t.direction != 'receive').toList();
-        final items = _filter == 'receive' ? recvList : sentList;
+        var items = _dirFilter == 'receive' ? recvList : sentList;
+        if (_catFilter != 'all') {
+          items = items.where((t) => _fileTypeMeta(t).cat == _catFilter).toList();
+        }
 
         return Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
               child: SizedBox(
                 width: double.infinity,
                 child: SegmentedButton<String>(
@@ -143,9 +163,29 @@ class _TransfersScreenState extends State<TransfersScreen> {
                       icon: const Icon(Icons.upload_rounded, size: 18),
                     ),
                   ],
-                  selected: {_filter},
-                  onSelectionChanged: (v) => setState(() => _filter = v.first),
+                  selected: {_dirFilter},
+                  onSelectionChanged: (v) => setState(() => _dirFilter = v.first),
                 ),
+              ),
+            ),
+            SizedBox(
+              height: 44,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                itemCount: _categories.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, i) {
+                  final (key, label) = _categories[i];
+                  final selected = _catFilter == key;
+                  return ChoiceChip(
+                    label: Text(label, style: TextStyle(fontSize: 12.5, fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
+                    selected: selected,
+                    onSelected: (_) => setState(() => _catFilter = key),
+                    showCheckmark: false,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                  );
+                },
               ),
             ),
             Expanded(
@@ -159,24 +199,26 @@ class _TransfersScreenState extends State<TransfersScreen> {
                             Container(
                               padding: const EdgeInsets.all(20),
                               decoration: BoxDecoration(
-                                color: cs.primaryContainer.withValues(alpha: 0.55),
+                                color: cs.primaryContainer.withValues(alpha: 0.65),
                                 borderRadius: BorderRadius.circular(26),
                               ),
                               child: Icon(
-                                _filter == 'receive' ? Icons.download_rounded : Icons.upload_rounded,
+                                _dirFilter == 'receive' ? Icons.download_rounded : Icons.upload_rounded,
                                 size: 42,
                                 color: cs.primary,
                               ),
                             ),
                             const SizedBox(height: 16),
                             Text(
-                              _filter == 'receive' ? 'No Received Files Yet' : 'No Sent Files Yet',
+                              _catFilter == 'all'
+                                  ? (_dirFilter == 'receive' ? 'No Received Files Yet' : 'No Sent Files Yet')
+                                  : 'No Matching Files',
                               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              _filter == 'receive'
-                                  ? 'Files received from your PC will appear here with Open & Locate options.'
+                              _dirFilter == 'receive'
+                                  ? 'Received files will appear here with filter, Open & Locate options.'
                                   : 'Files you send from your phone will appear here with live transfer speed.',
                               textAlign: TextAlign.center,
                               style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13.5, height: 1.4),
@@ -201,7 +243,7 @@ class _TransfersScreenState extends State<TransfersScreen> {
                           decoration: BoxDecoration(
                             color: cs.surfaceContainerLow,
                             borderRadius: BorderRadius.circular(22),
-                            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.55)),
+                            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.7)),
                           ),
                           padding: const EdgeInsets.all(15),
                           child: Column(
@@ -243,7 +285,12 @@ class _TransfersScreenState extends State<TransfersScreen> {
                               const SizedBox(height: 12),
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(8),
-                                child: LinearProgressIndicator(value: t.progress, minHeight: 7),
+                                child: TweenAnimationBuilder<double>(
+                                  tween: Tween<double>(end: t.progress.clamp(0.0, 1.0)),
+                                  duration: const Duration(milliseconds: 140),
+                                  curve: Curves.easeOut,
+                                  builder: (_, val, __) => LinearProgressIndicator(value: val, minHeight: 7),
+                                ),
                               ),
                               const SizedBox(height: 8),
                               Row(
@@ -262,7 +309,6 @@ class _TransfersScreenState extends State<TransfersScreen> {
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 children: [
                                   if (t.status == TransferStatus.completed) ...[
-                                    // Locate button ONLY on Received files (not Sent!)
                                     if (t.direction == 'receive') ...[
                                       OutlinedButton.icon(
                                         onPressed: () => _locatePath(context, t),

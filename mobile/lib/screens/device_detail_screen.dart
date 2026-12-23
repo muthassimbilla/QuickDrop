@@ -275,6 +275,82 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     if (mounted) Navigator.of(context).pop();
   }
 
+
+  Future<void> _runRemote(SavedDevice dev, String action, String label) async {
+    if (!await _ensureReady(dev)) return;
+    HapticFeedback.lightImpact();
+    try {
+      await widget.transferService.sendRemoteCommand(dev, action);
+    } catch (e) {
+      if (!mounted) return;
+      await AppDialog.warning(
+        context,
+        title: 'Permission Required',
+        message: e.toString().replaceFirst('Exception: ', ''),
+      );
+    }
+  }
+
+  Future<void> _capturePcScreenshot(SavedDevice dev) async {
+    if (!await _ensureReady(dev)) return;
+    try {
+      final f = await widget.transferService.requestPcScreenshot(dev);
+      if (!mounted) return;
+      await AppDialog.success(
+        context,
+        title: 'PC Screenshot Saved',
+        message: 'Saved to QuickDrop/Photos as ${f.uri.pathSegments.last}.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      await AppDialog.warning(
+        context,
+        title: 'Screenshot Not Allowed',
+        message: e.toString().replaceFirst('Exception: ', ''),
+      );
+    }
+  }
+
+  Future<void> _openLinkOnPc(SavedDevice dev) async {
+    if (!await _ensureReady(dev)) return;
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final prefill = (clip?.text ?? '').trim();
+    final ctrl = TextEditingController(
+      text: (prefill.startsWith('http://') || prefill.startsWith('https://')) ? prefill : '',
+    );
+    if (!mounted) return;
+    final url = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Text('Open Link on ${dev.name}', style: const TextStyle(fontWeight: FontWeight.w700)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Website URL',
+            hintText: 'https://...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Open on PC')),
+        ],
+      ),
+    );
+    if (url == null || url.isEmpty) return;
+    try {
+      await widget.transferService.sendOpenLink(dev, url);
+      if (!mounted) return;
+      await AppDialog.success(context, title: 'Link Opened', message: 'Opened link in ${dev.name} browser.');
+    } catch (e) {
+      if (!mounted) return;
+      await AppDialog.warning(context, title: 'Cannot Open Link', message: e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -442,6 +518,82 @@ class _DetailActionTile extends StatelessWidget {
     required this.tint,
     required this.onTap,
   });
+
+
+  Future<void> _runRemote(SavedDevice dev, String action, String label) async {
+    if (!await _ensureReady(dev)) return;
+    HapticFeedback.lightImpact();
+    try {
+      await widget.transferService.sendRemoteCommand(dev, action);
+    } catch (e) {
+      if (!mounted) return;
+      await AppDialog.warning(
+        context,
+        title: 'Permission Required',
+        message: e.toString().replaceFirst('Exception: ', ''),
+      );
+    }
+  }
+
+  Future<void> _capturePcScreenshot(SavedDevice dev) async {
+    if (!await _ensureReady(dev)) return;
+    try {
+      final f = await widget.transferService.requestPcScreenshot(dev);
+      if (!mounted) return;
+      await AppDialog.success(
+        context,
+        title: 'PC Screenshot Saved',
+        message: 'Saved to QuickDrop/Photos as ${f.uri.pathSegments.last}.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      await AppDialog.warning(
+        context,
+        title: 'Screenshot Not Allowed',
+        message: e.toString().replaceFirst('Exception: ', ''),
+      );
+    }
+  }
+
+  Future<void> _openLinkOnPc(SavedDevice dev) async {
+    if (!await _ensureReady(dev)) return;
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final prefill = (clip?.text ?? '').trim();
+    final ctrl = TextEditingController(
+      text: (prefill.startsWith('http://') || prefill.startsWith('https://')) ? prefill : '',
+    );
+    if (!mounted) return;
+    final url = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Text('Open Link on ${dev.name}', style: const TextStyle(fontWeight: FontWeight.w700)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Website URL',
+            hintText: 'https://...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Open on PC')),
+        ],
+      ),
+    );
+    if (url == null || url.isEmpty) return;
+    try {
+      await widget.transferService.sendOpenLink(dev, url);
+      if (!mounted) return;
+      await AppDialog.success(context, title: 'Link Opened', message: 'Opened link in ${dev.name} browser.');
+    } catch (e) {
+      if (!mounted) return;
+      await AppDialog.warning(context, title: 'Cannot Open Link', message: e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

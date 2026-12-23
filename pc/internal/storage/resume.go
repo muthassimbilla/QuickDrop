@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
@@ -31,9 +32,10 @@ type TransferState struct {
 }
 
 type ResumeManager struct {
-	mu       sync.RWMutex
-	filePath string
-	records  map[string]*TransferState
+	mu          sync.RWMutex
+	filePath    string
+	records     map[string]*TransferState
+	lastPersist time.Time
 }
 
 func NewResumeManager(configDir string) (*ResumeManager, error) {
@@ -70,6 +72,7 @@ func NewResumeManager(configDir string) (*ResumeManager, error) {
 }
 
 func (rm *ResumeManager) persistLocked() error {
+	rm.lastPersist = time.Now()
 	raw, err := json.MarshalIndent(rm.records, "", "  ")
 	if err != nil {
 		return err
@@ -79,6 +82,12 @@ func (rm *ResumeManager) persistLocked() error {
 		return err
 	}
 	return os.Rename(tmp, rm.filePath)
+}
+
+func (rm *ResumeManager) persistThrottledLocked() {
+	if time.Since(rm.lastPersist) >= time.Second {
+		_ = rm.persistLocked()
+	}
 }
 
 func (rm *ResumeManager) Get(id string) (*TransferState, bool) {
@@ -99,6 +108,9 @@ func (rm *ResumeManager) List() []TransferState {
 	for _, r := range rm.records {
 		out = append(out, *r)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].UpdatedAt > out[j].UpdatedAt
+	})
 	return out
 }
 
@@ -109,6 +121,15 @@ func (rm *ResumeManager) UpsertOutbound(rec TransferState) {
 	rec.UpdatedAt = time.Now().Format(time.RFC3339)
 	rm.records[rec.ID] = &rec
 	_ = rm.persistLocked()
+}
+
+func (rm *ResumeManager) UpsertOutboundProgress(rec TransferState) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	rec.Direction = "send"
+	rec.UpdatedAt = time.Now().Format(time.RFC3339)
+	rm.records[rec.ID] = &rec
+	rm.persistThrottledLocked()
 }
 
 func (rm *ResumeManager) InitOrResume(rec TransferState) (*TransferState, error) {
@@ -167,7 +188,6 @@ func (rm *ResumeManager) WriteChunk(id string, offset int64, body io.Reader) (in
 	if err != nil {
 		return written, fmt.Errorf("write error: %w", err)
 	}
-	_ = f.Sync()
 
 	newOffset := offset + written
 	rm.mu.Lock()
@@ -176,7 +196,7 @@ func (rm *ResumeManager) WriteChunk(id string, offset int64, body io.Reader) (in
 			r.ReceivedBytes = newOffset
 		}
 		r.UpdatedAt = time.Now().Format(time.RFC3339)
-		_ = rm.persistLocked()
+		rm.persistThrottledLocked()
 	}
 	rm.mu.Unlock()
 

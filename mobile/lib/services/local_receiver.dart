@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import '../models/models.dart';
@@ -10,6 +12,13 @@ import 'notification_service.dart';
 import 'storage_service.dart';
 import 'transfer_service.dart';
 
+Future<String> _hashFileBackground(String path) async {
+  return Isolate.run(() async {
+    final digest = await sha256.bind(File(path).openRead()).first;
+    return digest.toString();
+  });
+}
+
 class _IncomingSession {
   final String id;
   final File partFile;
@@ -17,7 +26,11 @@ class _IncomingSession {
   final String expectedHash;
   final TransferItem uiItem;
   final Stopwatch sw = Stopwatch()..start();
-  int sessionBytes = 0;
+  RandomAccessFile? raf;
+  int lastUiMs = 0;
+  int lastNotifMs = 0;
+  int lastSpeedMs = 0;
+  int bytesSinceSpeed = 0;
 
   _IncomingSession({
     required this.id,
@@ -25,14 +38,18 @@ class _IncomingSession {
     required this.finalFile,
     required this.expectedHash,
     required this.uiItem,
+    this.raf,
   });
+
+  Future<void> closeFile() async {
+    try {
+      await raf?.flush();
+      await raf?.close();
+    } catch (_) {}
+    raf = null;
+  }
 }
 
-/// Full Phase 2 LAN receiver running on the phone:
-/// - Crash-proof chunked resume (/api/upload/init, /chunk, /finish)
-/// - Per-device Trusted / Manual Accept-Decline approvals
-/// - Auto-clipboard text sync + notifications
-/// - UDP discovery beacon so PC sees live Online/Offline status
 class LocalReceiver {
   final DeviceStore store;
   final TransferService transferService;
@@ -107,6 +124,14 @@ class LocalReceiver {
     return null;
   }
 
+  Future<Uint8List> _readBodyBytes(HttpRequest req) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in req) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
   Future<void> _handleRequest(HttpRequest req) async {
     try {
       final path = req.uri.path;
@@ -128,7 +153,7 @@ class LocalReceiver {
           _json(req, 401, {'error': 'Device not paired.'});
           return;
         }
-        final bytes = await req.fold<List<int>>([], (acc, c) => acc..addAll(c));
+        final bytes = await _readBodyBytes(req);
         if (bytes.isEmpty) {
           _json(req, 400, {'error': 'Empty clipboard image.'});
           return;
@@ -146,10 +171,18 @@ class LocalReceiver {
         if (store.settings.autoCopyText) {
           copied = await NativeBridge.setClipboardImage(destFile.path);
         }
-        await NotificationService.showInfo(
+        unawaited(NotificationService.showInfo(
           'Clipboard Image from ${dev.name}',
           copied ? 'Copied to clipboard & saved to QuickDrop/Photos.' : 'Saved to QuickDrop/Photos.',
-        );
+        ));
+        unawaited(store.addClipboardHistory(ClipboardHistoryItem(
+          id: 'clip-img-$ts',
+          type: 'image',
+          imagePath: destFile.path,
+          deviceName: dev.name,
+          direction: 'receive',
+          timestamp: DateTime.now().toIso8601String().substring(11, 19),
+        )));
         _json(req, 200, {'status': 'received', 'auto_copied': copied, 'saved_path': destFile.path});
         return;
       }
@@ -168,11 +201,27 @@ class LocalReceiver {
           await Clipboard.setData(ClipboardData(text: text));
           copied = true;
         }
+        final trimmedUrl = text.trim();
+        if (store.settings.autoOpenLinks &&
+            !trimmedUrl.contains(RegExp(r'\s')) &&
+            (trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://'))) {
+          unawaited(NativeBridge.openUrl(trimmedUrl));
+        }
+        if (text.isNotEmpty) {
+          unawaited(store.addClipboardHistory(ClipboardHistoryItem(
+            id: 'clip-${DateTime.now().millisecondsSinceEpoch}',
+            type: 'text',
+            text: text,
+            deviceName: dev.name,
+            direction: 'receive',
+            timestamp: DateTime.now().toIso8601String().substring(11, 19),
+          )));
+        }
         final preview = text.length > 80 ? '${text.substring(0, 80)}...' : text;
-        await NotificationService.showInfo(
+        unawaited(NotificationService.showInfo(
           copied ? 'Copied to Clipboard' : 'Text Received',
           'From ${dev.name}: $preview',
-        );
+        ));
         _json(req, 200, {'status': 'received', 'auto_copied': copied});
         return;
       }
@@ -205,10 +254,15 @@ class LocalReceiver {
               store.removePendingApproval(transferId);
             },
           ));
-          await NotificationService.showInfo(
-            'Incoming Transfer Request',
-            '${dev.name} wants to send $fileName. Open QuickDrop to Accept or Decline.',
-          );
+          final sizeStr = totalSize >= 1048576
+              ? '${(totalSize / 1048576).toStringAsFixed(1)} MB'
+              : '${(totalSize / 1024).toStringAsFixed(0)} KB';
+          unawaited(NotificationService.showIncomingApproval(
+            transferId: transferId,
+            deviceName: dev.name,
+            fileName: fileName,
+            sizeText: sizeStr,
+          ));
           final accepted = await completer.future.timeout(
             const Duration(seconds: 60),
             onTimeout: () {
@@ -238,6 +292,7 @@ class LocalReceiver {
         );
         final partFile = File('${target.path}.qdrop.part');
         final existingLen = await partFile.exists() ? await partFile.length() : 0;
+        final raf = await partFile.open(mode: FileMode.writeOnlyAppend);
 
         final uiItem = TransferItem(
           id: transferId,
@@ -260,6 +315,7 @@ class LocalReceiver {
           finalFile: target,
           expectedHash: expectedHash,
           uiItem: uiItem,
+          raf: raf,
         );
 
         _json(req, 200, {'status': 'ready', 'transfer_id': transferId, 'received_bytes': existingLen});
@@ -280,38 +336,50 @@ class LocalReceiver {
         }
 
         await transferService.acquireWakeLock();
-        RandomAccessFile? raf;
         try {
-          final bytes = await req.fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
-          raf = await sess.partFile.open(mode: FileMode.writeOnlyAppend);
-          await raf.setPosition(offset);
-          await raf.writeFrom(bytes);
-          await raf.flush();
+          final bytes = await _readBodyBytes(req);
+          sess.raf ??= await sess.partFile.open(mode: FileMode.writeOnlyAppend);
+          await sess.raf!.setPosition(offset);
+          await sess.raf!.writeFrom(bytes);
 
           final newOffset = offset + bytes.length;
-          sess.sessionBytes += bytes.length;
+          sess.bytesSinceSpeed += bytes.length;
           sess.uiItem.sentBytes = newOffset;
-          final elapsed = sess.sw.elapsedMilliseconds / 1000.0;
-          if (elapsed > 0.1) {
-            sess.uiItem.speedBytesPerSec = sess.sessionBytes / elapsed;
-          }
-          transferService.notifyUpdate();
 
-          final pct = (sess.uiItem.progress * 100).round();
-          final sp = sess.uiItem.speedBytesPerSec;
-          final speedTxt = sp >= 1024 * 1024
-              ? '${(sp / (1024 * 1024)).toStringAsFixed(1)} MB/s'
-              : '${(sp / 1024).toStringAsFixed(0)} KB/s';
-          await NotificationService.showProgress(
-            id: id.hashCode.abs().remainder(90000) + 1000,
-            title: 'Receiving ${sess.uiItem.fileName}',
-            body: '$pct% • $speedTxt • from ${sess.uiItem.deviceName}',
-            percent: pct,
-            ongoing: true,
-          );
+          final nowMs = sess.sw.elapsedMilliseconds;
+          if (nowMs - sess.lastSpeedMs >= 250) {
+            final dtSec = (nowMs - sess.lastSpeedMs) / 1000.0;
+            final instSpeed = sess.bytesSinceSpeed / dtSec;
+            sess.uiItem.speedBytesPerSec = sess.uiItem.speedBytesPerSec <= 0
+                ? instSpeed
+                : (sess.uiItem.speedBytesPerSec * 0.65 + instSpeed * 0.35);
+            sess.lastSpeedMs = nowMs;
+            sess.bytesSinceSpeed = 0;
+          }
+
+          if (nowMs - sess.lastUiMs >= 100 || newOffset >= sess.uiItem.totalBytes) {
+            sess.lastUiMs = nowMs;
+            transferService.notifyUpdate();
+          }
+
+          if (nowMs - sess.lastNotifMs >= 350 || newOffset >= sess.uiItem.totalBytes) {
+            sess.lastNotifMs = nowMs;
+            final pct = (sess.uiItem.progress * 100).round();
+            final sp = sess.uiItem.speedBytesPerSec;
+            final speedTxt = sp >= 1024 * 1024
+                ? '${(sp / (1024 * 1024)).toStringAsFixed(1)} MB/s'
+                : '${(sp / 1024).toStringAsFixed(0)} KB/s';
+            unawaited(NotificationService.showProgress(
+              id: id.hashCode.abs().remainder(90000) + 1000,
+              title: 'Receiving ${sess.uiItem.fileName}',
+              body: '$pct% • $speedTxt • from ${sess.uiItem.deviceName}',
+              percent: pct,
+              ongoing: true,
+            ));
+          }
+
           _json(req, 200, {'status': 'chunk_saved', 'received_bytes': newOffset});
         } finally {
-          await raf?.close();
           await transferService.releaseWakeLock();
         }
         return;
@@ -329,8 +397,10 @@ class LocalReceiver {
           return;
         }
 
+        await sess.closeFile();
+
         if (sess.expectedHash.isNotEmpty) {
-          final actual = (await sha256.bind(sess.partFile.openRead()).first).toString();
+          final actual = await _hashFileBackground(sess.partFile.path);
           if (actual != sess.expectedHash) {
             sess.uiItem.status = TransferStatus.failed;
             sess.uiItem.errorMessage = 'Checksum mismatch. Retry transfer.';
@@ -343,15 +413,16 @@ class LocalReceiver {
         await sess.partFile.rename(sess.finalFile.path);
         sess.uiItem.status = TransferStatus.completed;
         sess.uiItem.sentBytes = sess.uiItem.totalBytes;
+        sess.uiItem.speedBytesPerSec = 0;
         transferService.notifyUpdate();
 
-        await NotificationService.showProgress(
+        unawaited(NotificationService.showProgress(
           id: id.hashCode.abs().remainder(90000) + 1000,
           title: 'File Received',
           body: 'Saved ${sess.uiItem.fileName} to QuickDrop',
           percent: 100,
           ongoing: false,
-        );
+        ));
         _json(req, 200, {'status': 'completed', 'saved_path': sess.finalFile.path});
         return;
       }
@@ -370,6 +441,10 @@ class LocalReceiver {
   }
 
   Future<void> stop() async {
+    for (final s in _sessions.values) {
+      await s.closeFile();
+    }
+    _sessions.clear();
     _beaconTimer?.cancel();
     _discoveryListener?.close();
     _discoveryListener = null;

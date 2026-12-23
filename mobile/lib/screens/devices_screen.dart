@@ -208,8 +208,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
                   borderRadius: BorderRadius.circular(26),
                   gradient: LinearGradient(
                     colors: isDark
-                        ? [const Color(0xFF0369A1), const Color(0xFF0C4A6E)]
-                        : [const Color(0xFF0284C7), const Color(0xFF06B6D4)],
+                        ? [const Color(0xFF3730A3), const Color(0xFF1E3A8A)]
+                        : [const Color(0xFF4F46E5), const Color(0xFF2563EB)],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),

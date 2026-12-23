@@ -15,6 +15,7 @@ class StorageService {
     'Documents/Text',
     'Documents/Other',
     'Apps',
+    'Update Programs',
     'Others',
     'Folders',
   ];
@@ -63,6 +64,7 @@ class StorageService {
       case '.heif':
       case '.gif':
       case '.bmp':
+      case '.svg':
       case '.raw':
         return 'Photos';
       case '.mp4':
@@ -71,6 +73,7 @@ class StorageService {
       case '.avi':
       case '.webm':
       case '.3gp':
+      case '.m4v':
         return 'Videos';
       case '.mp3':
       case '.wav':
@@ -108,10 +111,27 @@ class StorageService {
       case '.mobi':
         return 'Documents/Other';
       case '.apk':
+      case '.xapk':
+      case '.apks':
+      case '.aab':
+        return 'Apps';
       case '.exe':
       case '.msi':
+      case '.msix':
+      case '.appx':
+      case '.bat':
+      case '.cmd':
+      case '.ps1':
+      case '.vbs':
+      case '.reg':
+      case '.cab':
+      case '.iso':
       case '.dmg':
-        return 'Apps';
+      case '.pkg':
+      case '.deb':
+      case '.rpm':
+      case '.appimage':
+        return 'Update Programs';
       default:
         return 'Others';
     }

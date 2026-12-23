@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'models/models.dart';
+import 'screens/clipboard_vault_screen.dart';
 import 'screens/devices_screen.dart';
 import 'screens/permission_gate_screen.dart';
 import 'screens/settings_screen.dart';
@@ -40,8 +42,11 @@ class _QuickDropRootState extends State<QuickDropRoot> {
 
   Future<void> _bootstrapAsync() async {
     await _store.init();
-    await NotificationService.init();
+    await NotificationService.init(onApprovalAction: _store.resolvePendingApproval);
     await _receiver.start();
+    if (_store.settings.backgroundReceiverService) {
+      unawaited(NativeBridge.startBackgroundService());
+    }
     unawaited(_transferService.refreshOnlineStatuses());
   }
 
@@ -56,6 +61,79 @@ class _QuickDropRootState extends State<QuickDropRoot> {
     }
   }
 
+  ThemeData _buildLightTheme() {
+    const primary = Color(0xFF4F46E5);
+    const secondary = Color(0xFF10B981);
+    const bg = Color(0xFFF5F7FB);
+    const surface = Color(0xFFFFFFFF);
+    const surfaceLow = Color(0xFFFFFFFF);
+    const surfaceHigh = Color(0xFFEEF2F8);
+
+    final cs = ColorScheme.fromSeed(
+      seedColor: primary,
+      brightness: Brightness.light,
+      primary: primary,
+      secondary: secondary,
+      surface: bg,
+    ).copyWith(
+      surfaceContainerLow: surfaceLow,
+      surfaceContainer: surface,
+      surfaceContainerHigh: surfaceHigh,
+      primaryContainer: const Color(0xFFE0E7FF),
+      onPrimaryContainer: const Color(0xFF312E81),
+      outlineVariant: const Color(0xFFE2E8F0),
+      onSurface: const Color(0xFF0F172A),
+      onSurfaceVariant: const Color(0xFF64748B),
+    );
+
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: cs,
+      scaffoldBackgroundColor: bg,
+      appBarTheme: const AppBarTheme(
+        backgroundColor: bg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+      ),
+    );
+  }
+
+  ThemeData _buildDarkTheme() {
+    const primary = Color(0xFF818CF8);
+    const secondary = Color(0xFF34D399);
+    const bg = Color(0xFF0B0F1A);
+    const surface = Color(0xFF131A2B);
+    const surfaceHigh = Color(0xFF1B253B);
+
+    final cs = ColorScheme.fromSeed(
+      seedColor: primary,
+      brightness: Brightness.dark,
+      primary: primary,
+      secondary: secondary,
+      surface: bg,
+    ).copyWith(
+      surfaceContainerLow: surface,
+      surfaceContainer: surface,
+      surfaceContainerHigh: surfaceHigh,
+      primaryContainer: const Color(0xFF282E58),
+      onPrimaryContainer: const Color(0xFFE0E7FF),
+      outlineVariant: const Color(0xFF23304A),
+      onSurface: const Color(0xFFF1F5F9),
+      onSurfaceVariant: const Color(0xFF94A3B8),
+    );
+
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: cs,
+      scaffoldBackgroundColor: bg,
+      appBarTheme: const AppBarTheme(
+        backgroundColor: bg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -65,34 +143,8 @@ class _QuickDropRootState extends State<QuickDropRoot> {
           title: 'QuickDrop LAN',
           debugShowCheckedModeBanner: false,
           themeMode: _resolveThemeMode(_store.settings.themeMode),
-          theme: ThemeData(
-            useMaterial3: true,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xFF0284C7),
-              brightness: Brightness.light,
-              surface: const Color(0xFFF6F8FC),
-            ),
-            scaffoldBackgroundColor: const Color(0xFFF6F8FC),
-            appBarTheme: const AppBarTheme(
-              backgroundColor: Color(0xFFF6F8FC),
-              surfaceTintColor: Colors.transparent,
-              elevation: 0,
-            ),
-          ),
-          darkTheme: ThemeData(
-            useMaterial3: true,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xFF38BDF8),
-              brightness: Brightness.dark,
-              surface: const Color(0xFF0B1120),
-            ),
-            scaffoldBackgroundColor: const Color(0xFF0B1120),
-            appBarTheme: const AppBarTheme(
-              backgroundColor: Color(0xFF0B1120),
-              surfaceTintColor: Colors.transparent,
-              elevation: 0,
-            ),
-          ),
+          theme: _buildLightTheme(),
+          darkTheme: _buildDarkTheme(),
           home: PermissionGateScreen(
             child: MainShell(store: _store, transferService: _transferService),
           ),
@@ -124,6 +176,12 @@ class _MainShellState extends State<MainShell> {
         _handleSharedPayload(initial);
       }
     });
+  }
+
+  void _selectTab(int idx) {
+    if (_tab == idx) return;
+    HapticFeedback.selectionClick();
+    setState(() => _tab = idx);
   }
 
   Future<void> _handleSharedPayload(SharedPayload payload) async {
@@ -181,7 +239,7 @@ class _MainShellState extends State<MainShell> {
       if (files.isEmpty) return;
       await widget.transferService.enqueueFiles(chosen, files);
       if (!mounted) return;
-      setState(() => _tab = 1);
+      _selectTab(1);
       await AppDialog.success(
         context,
         title: 'Shared Files Queued',
@@ -206,14 +264,24 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final pages = [
-      DevicesScreen(
-        store: widget.store,
-        transferService: widget.transferService,
-        onOpenTransfers: () => setState(() => _tab = 1),
+      KeyedSubtree(
+        key: const ValueKey(0),
+        child: DevicesScreen(
+          store: widget.store,
+          transferService: widget.transferService,
+          onOpenTransfers: () => _selectTab(1),
+        ),
       ),
-      TransfersScreen(transferService: widget.transferService),
-      SettingsScreen(store: widget.store),
+      KeyedSubtree(
+        key: const ValueKey(1),
+        child: TransfersScreen(transferService: widget.transferService),
+      ),
+      KeyedSubtree(
+        key: const ValueKey(2),
+        child: SettingsScreen(store: widget.store),
+      ),
     ];
 
     return Scaffold(
@@ -222,59 +290,108 @@ class _MainShellState extends State<MainShell> {
         title: Row(
           children: [
             Container(
-              width: 30,
-              height: 30,
+              width: 32,
+              height: 32,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(9),
-                gradient: const LinearGradient(colors: [Color(0xFF0284C7), Color(0xFF06B6D4)]),
+                borderRadius: BorderRadius.circular(10),
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF4F46E5), Color(0xFF06B6D4)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
               ),
-              child: const Icon(Icons.bolt_rounded, color: Colors.white, size: 19),
+              child: const Icon(Icons.swap_vert_rounded, color: Colors.white, size: 20),
             ),
             const SizedBox(width: 10),
             const Text('QuickDrop LAN', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19)),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Clipboard Vault',
+            icon: const Icon(Icons.inventory_2_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => ClipboardVaultScreen(store: widget.store, transferService: widget.transferService)),
+            ),
+          ),
+        ],
       ),
-      body: pages[_tab],
+      body: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (child, anim) {
+          final slide = Tween<Offset>(begin: const Offset(0, 0.025), end: Offset.zero).animate(anim);
+          return FadeTransition(
+            opacity: anim,
+            child: SlideTransition(position: slide, child: child),
+          );
+        },
+        child: pages[_tab],
+      ),
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            height: 62,
+            padding: const EdgeInsets.all(6),
             decoration: BoxDecoration(
-              color: cs.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.45)),
+              color: cs.surfaceContainer,
+              borderRadius: BorderRadius.circular(30),
+              border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.7)),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: Theme.of(context).brightness == Brightness.dark ? 0.35 : 0.08),
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
+                  color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.09),
+                  blurRadius: 22,
+                  offset: const Offset(0, 8),
                 ),
               ],
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                _NavPillItem(
-                  icon: Icons.devices_rounded,
-                  label: 'Devices',
-                  selected: _tab == 0,
-                  onTap: () => setState(() => _tab = 0),
-                ),
-                _NavPillItem(
-                  icon: Icons.swap_vert_rounded,
-                  label: 'Transfers',
-                  selected: _tab == 1,
-                  onTap: () => setState(() => _tab = 1),
-                ),
-                _NavPillItem(
-                  icon: Icons.settings_rounded,
-                  label: 'Settings',
-                  selected: _tab == 2,
-                  onTap: () => setState(() => _tab = 2),
-                ),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final itemWidth = constraints.maxWidth / 3;
+                return Stack(
+                  children: [
+                    // Silky-smooth sliding active pill capsule
+                    AnimatedPositioned(
+                      duration: const Duration(milliseconds: 280),
+                      curve: Curves.easeOutCubic,
+                      left: _tab * itemWidth,
+                      top: 0,
+                      bottom: 0,
+                      width: itemWidth,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: cs.primaryContainer,
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        _SmoothNavItem(
+                          icon: Icons.devices_rounded,
+                          label: 'Devices',
+                          selected: _tab == 0,
+                          onTap: () => _selectTab(0),
+                        ),
+                        _SmoothNavItem(
+                          icon: Icons.swap_vert_rounded,
+                          label: 'Transfers',
+                          selected: _tab == 1,
+                          onTap: () => _selectTab(1),
+                        ),
+                        _SmoothNavItem(
+                          icon: Icons.settings_rounded,
+                          label: 'Settings',
+                          selected: _tab == 2,
+                          onTap: () => _selectTab(2),
+                        ),
+                      ],
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -283,13 +400,13 @@ class _MainShellState extends State<MainShell> {
   }
 }
 
-class _NavPillItem extends StatelessWidget {
+class _SmoothNavItem extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
 
-  const _NavPillItem({
+  const _SmoothNavItem({
     required this.icon,
     required this.label,
     required this.selected,
@@ -299,41 +416,32 @@ class _NavPillItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final fg = selected ? cs.onPrimaryContainer : cs.onSurfaceVariant;
     return Expanded(
       child: GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-          decoration: BoxDecoration(
-            color: selected ? cs.primaryContainer : Colors.transparent,
-            borderRadius: BorderRadius.circular(22),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 21,
-                color: selected ? cs.onPrimaryContainer : cs.onSurfaceVariant,
-              ),
-              if (selected) ...[
-                const SizedBox(width: 7),
-                Flexible(
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: cs.onPrimaryContainer,
-                    ),
-                    overflow: TextOverflow.ellipsis,
+        child: Center(
+          child: AnimatedScale(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            scale: selected ? 1.03 : 0.96,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 20, color: fg),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    color: fg,
                   ),
                 ),
               ],
-            ],
+            ),
           ),
         ),
       ),

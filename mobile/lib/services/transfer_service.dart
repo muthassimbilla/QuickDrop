@@ -1,7 +1,8 @@
-import 'dart:typed_data';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -10,9 +11,17 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../models/models.dart';
 import 'device_store.dart';
 import 'notification_service.dart';
+import 'storage_service.dart';
+
+Future<String> _computeSha256InBackground(String filePath) async {
+  return Isolate.run(() async {
+    final digest = await sha256.bind(File(filePath).openRead()).first;
+    return digest.toString();
+  });
+}
 
 class TransferService extends ChangeNotifier {
-  static const int chunkSizeBytes = 2 * 1024 * 1024; // 2 MB chunks
+  static const int chunkSizeBytes = 512 * 1024; // 512 KB chunks for smooth 60fps progress
 
   final DeviceStore store;
   final List<TransferItem> queue = [];
@@ -180,6 +189,79 @@ class TransferService extends ChangeNotifier {
     return data['auto_copied'] == true;
   }
 
+
+  Future<void> sendRemoteCommand(SavedDevice dev, String action) async {
+    final res = await http.post(
+      Uri.parse('${dev.baseUrl}/api/remote'),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Device-ID': store.settings.deviceId,
+        'X-Auth-Token': dev.authToken,
+      },
+      body: jsonEncode({'action': action}),
+    ).timeout(const Duration(seconds: 5));
+    if (res.statusCode != 200) {
+      throw Exception(_extractError(res.body, 'Remote command rejected by PC.'));
+    }
+  }
+
+  Future<File> requestPcScreenshot(SavedDevice dev) async {
+    final res = await http.post(
+      Uri.parse('${dev.baseUrl}/api/screenshot'),
+      headers: {
+        'X-Device-ID': store.settings.deviceId,
+        'X-Auth-Token': dev.authToken,
+      },
+    ).timeout(const Duration(seconds: 15));
+    if (res.statusCode != 200) {
+      throw Exception(_extractError(res.body, 'PC screenshot request rejected.'));
+    }
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final dest = await StorageService.resolveTargetFile(
+      filename: 'PC_Screenshot_$ts.png',
+      relPath: '',
+      isFolder: false,
+      autoOrganize: true,
+      duplicatePolicy: 'auto_rename',
+    );
+    await dest.writeAsBytes(res.bodyBytes, flush: true);
+    registerIncomingItem(TransferItem(
+      id: 'scr-$ts',
+      direction: 'receive',
+      deviceId: dev.id,
+      deviceName: dev.name,
+      filePath: dest.path,
+      fileName: p.basename(dest.path),
+      totalBytes: res.bodyBytes.length,
+      sentBytes: res.bodyBytes.length,
+      status: TransferStatus.completed,
+    ));
+    await store.addClipboardHistory(ClipboardHistoryItem(
+      id: 'clip-scr-$ts',
+      type: 'image',
+      imagePath: dest.path,
+      deviceName: dev.name,
+      direction: 'receive',
+      timestamp: DateTime.now().toIso8601String().substring(11, 19),
+    ));
+    return dest;
+  }
+
+  Future<void> sendOpenLink(SavedDevice dev, String url) async {
+    final res = await http.post(
+      Uri.parse('${dev.baseUrl}/api/open-link'),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Device-ID': store.settings.deviceId,
+        'X-Auth-Token': dev.authToken,
+      },
+      body: jsonEncode({'url': url}),
+    ).timeout(const Duration(seconds: 6));
+    if (res.statusCode != 200) {
+      throw Exception(_extractError(res.body, 'Failed to open link on PC.'));
+    }
+  }
+
   Future<void> enqueueFiles(SavedDevice dev, List<File> files, {String? rootFolderPath}) async {
     final bool isFolder = rootFolderPath != null;
     final String rootBaseName = isFolder ? p.basename(rootFolderPath) : '';
@@ -236,6 +318,7 @@ class TransferService extends ChangeNotifier {
 
     final notifId = item.id.hashCode.abs().remainder(90000) + 1000;
     final file = File(item.filePath);
+    final client = http.Client();
     RandomAccessFile? raf;
 
     try {
@@ -243,12 +326,13 @@ class TransferService extends ChangeNotifier {
         throw Exception('Source file was moved or deleted.');
       }
 
+      // Hash in background isolate only for files <= 50 MB so huge videos start immediately
       String expectedHash = '';
-      if (item.totalBytes <= 200 * 1024 * 1024) {
-        expectedHash = (await sha256.bind(file.openRead()).first).toString();
+      if (item.totalBytes <= 50 * 1024 * 1024) {
+        expectedHash = await _computeSha256InBackground(item.filePath);
       }
 
-      final initRes = await http.post(
+      final initRes = await client.post(
         Uri.parse('${dev.baseUrl}/api/upload/init'),
         headers: {
           'Content-Type': 'application/json',
@@ -278,7 +362,10 @@ class TransferService extends ChangeNotifier {
       await raf.setPosition(offset);
 
       final sw = Stopwatch()..start();
-      int sessionSent = 0;
+      int lastUiMs = 0;
+      int lastNotifMs = 0;
+      int lastSpeedMs = 0;
+      int bytesSinceSpeed = 0;
 
       while (offset < item.totalBytes) {
         if (item.cancelRequested) {
@@ -295,7 +382,7 @@ class TransferService extends ChangeNotifier {
         final chunk = await raf.read(toRead);
         if (chunk.isEmpty) break;
 
-        final chunkRes = await http.post(
+        final chunkRes = await client.post(
           Uri.parse('${dev.baseUrl}/api/upload/chunk?id=${Uri.encodeComponent(item.id)}&offset=$offset'),
           headers: {
             'Content-Type': 'application/octet-stream',
@@ -310,30 +397,45 @@ class TransferService extends ChangeNotifier {
         }
 
         offset += chunk.length;
-        sessionSent += chunk.length;
+        bytesSinceSpeed += chunk.length;
         item.sentBytes = offset;
-        final elapsedSec = sw.elapsedMilliseconds / 1000.0;
-        if (elapsedSec > 0.1) {
-          item.speedBytesPerSec = sessionSent / elapsedSec;
+
+        final nowMs = sw.elapsedMilliseconds;
+        if (nowMs - lastSpeedMs >= 250) {
+          final dtSec = (nowMs - lastSpeedMs) / 1000.0;
+          final instSpeed = bytesSinceSpeed / dtSec;
+          item.speedBytesPerSec = item.speedBytesPerSec <= 0
+              ? instSpeed
+              : (item.speedBytesPerSec * 0.65 + instSpeed * 0.35);
+          lastSpeedMs = nowMs;
+          bytesSinceSpeed = 0;
         }
-        final pct = (item.progress * 100).round();
-        await NotificationService.showProgress(
-          id: notifId,
-          title: 'Sending ${item.fileName}',
-          body: '$pct% • ${(item.speedBytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s • ETA ${item.etaText}',
-          percent: pct,
-          ongoing: true,
-        );
-        notifyListeners();
+
+        if (nowMs - lastUiMs >= 100 || offset >= item.totalBytes) {
+          lastUiMs = nowMs;
+          notifyListeners();
+        }
+
+        if (nowMs - lastNotifMs >= 350 || offset >= item.totalBytes) {
+          lastNotifMs = nowMs;
+          final pct = (item.progress * 100).round();
+          unawaited(NotificationService.showProgress(
+            id: notifId,
+            title: 'Sending ${item.fileName}',
+            body: '$pct% • ${(item.speedBytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s • ETA ${item.etaText}',
+            percent: pct,
+            ongoing: true,
+          ));
+        }
       }
 
-      final finRes = await http.post(
+      final finRes = await client.post(
         Uri.parse('${dev.baseUrl}/api/upload/finish?id=${Uri.encodeComponent(item.id)}'),
         headers: {
           'X-Device-ID': store.settings.deviceId,
           'X-Auth-Token': dev.authToken,
         },
-      ).timeout(const Duration(seconds: 20));
+      ).timeout(const Duration(seconds: 25));
 
       if (finRes.statusCode != 200) {
         throw Exception(_extractError(finRes.body, 'Verification failed. Tap Resume to retry.'));
@@ -342,22 +444,23 @@ class TransferService extends ChangeNotifier {
       item.status = TransferStatus.completed;
       item.sentBytes = item.totalBytes;
       item.speedBytesPerSec = 0;
-      await NotificationService.showProgress(
+      unawaited(NotificationService.showProgress(
         id: notifId,
         title: 'Sent ${item.fileName}',
         body: 'Completed to ${dev.name}',
         percent: 100,
         ongoing: false,
-      );
+      ));
       notifyListeners();
     } catch (e) {
       item.status = item.sentBytes > 0 ? TransferStatus.paused : TransferStatus.failed;
       item.speedBytesPerSec = 0;
       item.errorMessage = e.toString().replaceFirst('Exception: ', '');
-      await NotificationService.showInfo('Transfer Paused', '${item.fileName}: ${item.errorMessage}');
+      unawaited(NotificationService.showInfo('Transfer Paused', '${item.fileName}: ${item.errorMessage}'));
       notifyListeners();
     } finally {
       await raf?.close();
+      client.close();
       await releaseWakeLock();
     }
   }

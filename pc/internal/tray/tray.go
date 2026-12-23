@@ -27,30 +27,71 @@ func (a *App) Run() {
 func (a *App) onReady() {
 	systray.SetIcon(IconBytes)
 	systray.SetTitle("QuickDrop")
-	systray.SetTooltip("QuickDrop LAN — Ready for ultra-fast transfers")
+	systray.SetTooltip("QuickDrop LAN — Ultra-Fast Local Transfer")
 
-	mSend := systray.AddMenuItem("Send File / Folder...", "Send files, folders, or text to a paired phone or PC")
-	mSendClip := systray.AddMenuItem("Send PC Clipboard", "Send current Windows clipboard text to paired devices")
+	mSend := systray.AddMenuItem("Send Files / Clipboard...", "Open QuickDrop Send Hub")
+	mTransfers := systray.AddMenuItem("Transfers & Media Filter...", "View Received & Sent files with Open/Locate")
+	mClipboard := systray.AddMenuItem("Clipboard History Vault...", "View recent copied text and images")
+	mScreenshot := systray.AddMenuItem("Send PC Screenshot to Phone", "Capture screen and send to paired phone")
+	mBubble := systray.AddMenuItem("Show Floating Drop Bubble", "Open mini always-ready desktop drop target")
+	mSendClip := systray.AddMenuItem("Quick Send PC Clipboard", "Send current Windows clipboard immediately")
 	mQR := systray.AddMenuItem("Show QR Code", "Scan from your phone to pair instantly")
 	mOpenFolder := systray.AddMenuItem("Open Received Folder", "Open the QuickDrop downloads directory")
 	systray.AddSeparator()
 
 	c := a.cfg.Get()
 	mAutoAccept := systray.AddMenuItemCheckbox("Auto-Accept (Trusted Devices)", "Automatically accept transfers from trusted devices", c.GlobalAutoAccept)
-	mAutoCopy := systray.AddMenuItemCheckbox("Auto-Copy Received Text", "Automatically copy incoming text to clipboard", c.AutoCopyText)
+	mAutoCopy := systray.AddMenuItemCheckbox("Auto-Copy Received Clipboard", "Automatically copy incoming text & images to clipboard", c.AutoCopyText)
+	mAutoLinks := systray.AddMenuItemCheckbox("Auto-Open Received Links", "Open incoming http/https links in browser", c.AutoOpenLinks)
 	mStartup := systray.AddMenuItemCheckbox("Start with Windows", "Launch QuickDrop silently in system tray at startup", c.StartWithWindows)
 	mContext := systray.AddMenuItemCheckbox("Right-Click 'Send via QuickDrop'", "Add Send via QuickDrop to Windows Explorer right-click menu", c.ContextMenu)
 	systray.AddSeparator()
 
-	mSettings := systray.AddMenuItem("Settings, Devices & Transfers...", "Manage saved devices, approvals, firewall, and settings")
+	mSettings := systray.AddMenuItem("Devices, Permissions & Settings...", "Manage PC name, remote permissions, firewall, and settings")
 	mQuit := systray.AddMenuItem("Exit QuickDrop", "Stop QuickDrop background service")
+
+	if c.FloatingBubble {
+		_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", c.Port), 160, 175)
+	}
 
 	go func() {
 		for {
 			select {
 			case <-mSend.ClickedCh:
 				port := a.cfg.Get().Port
-				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send", port), 820, 470)
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#send", port), 900, 580)
+
+			case <-mTransfers.ClickedCh:
+				port := a.cfg.Get().Port
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#transfers", port), 900, 580)
+
+			case <-mClipboard.ClickedCh:
+				port := a.cfg.Get().Port
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#clipboard", port), 900, 580)
+
+			case <-mBubble.ClickedCh:
+				port := a.cfg.Get().Port
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", port), 160, 175)
+
+			case <-mScreenshot.ClickedCh:
+				go func() {
+					pngBytes, err := platform.CaptureScreenshotPNG()
+					if err != nil {
+						platform.ShowNotification("Screenshot Failed", err.Error())
+						return
+					}
+					sent := 0
+					for id := range a.cfg.Get().TrustedDevices {
+						if err := a.srv.SendClipboardImageToDevice(id, pngBytes); err == nil {
+							sent++
+						}
+					}
+					if sent > 0 {
+						platform.ShowNotification("Screenshot Sent", fmt.Sprintf("Sent PC screenshot to %d online device(s).", sent))
+					} else {
+						platform.ShowNotification("Screenshot Not Sent", "No paired device is currently online.")
+					}
+				}()
 
 			case <-mSendClip.ClickedCh:
 				imgBytes, _ := platform.ReadClipboardImage()
@@ -110,6 +151,15 @@ func (a *App) onReady() {
 				}
 				_ = a.cfg.Update(func(s *config.Settings) { s.AutoCopyText = next })
 
+			case <-mAutoLinks.ClickedCh:
+				next := !mAutoLinks.Checked()
+				if next {
+					mAutoLinks.Check()
+				} else {
+					mAutoLinks.Uncheck()
+				}
+				_ = a.cfg.Update(func(s *config.Settings) { s.AutoOpenLinks = next })
+
 			case <-mStartup.ClickedCh:
 				next := !mStartup.Checked()
 				if err := platform.SetStartup(next); err == nil {
@@ -134,7 +184,7 @@ func (a *App) onReady() {
 
 			case <-mSettings.ClickedCh:
 				port := a.cfg.Get().Port
-				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/settings", port), 560, 680)
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#settings", port), 900, 580)
 
 			case <-mQuit.ClickedCh:
 				systray.Quit()
