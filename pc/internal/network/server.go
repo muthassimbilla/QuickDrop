@@ -1534,7 +1534,7 @@ input, textarea, select { user-select: text; font-family: inherit; font-size: 12
 .tool-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 .tool-btn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .ribbon-sep { width: 1px; height: 28px; background: var(--border); margin: 0 3px; flex-shrink: 0; }
-.ribbon-right { margin-left: auto; display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 1; }
+.ribbon-right { margin-left: auto; display: flex; align-items: center; gap: 8px; padding-right: 6px; min-width: 0; flex-shrink: 1; }
 
 .dev-select {
   height: 30px; width: 148px; min-width: 96px; max-width: 175px; flex-shrink: 1; padding: 0 6px;
@@ -1621,9 +1621,9 @@ table.idm-table td {
 .col-name { width: auto; }
 .col-size { width: 82px; text-align: right !important; font-variant-numeric: tabular-nums; overflow: visible !important; text-overflow: clip !important; }
 .col-stat { width: 128px; }
-.col-dev  { width: 108px; color: var(--muted); }
-.col-act  { width: 112px; text-align: right !important; overflow: visible !important; text-overflow: clip !important; }
-.act-wrap { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.col-dev  { width: 98px; color: var(--muted); }
+.col-act  { width: 146px; text-align: right !important; padding-right: 18px !important; overflow: visible !important; text-overflow: clip !important; }
+.act-wrap { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 
 .fn-cell { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .type-tag {
