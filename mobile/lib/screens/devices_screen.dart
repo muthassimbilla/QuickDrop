@@ -159,7 +159,6 @@ class _DevicesScreenState extends State<DevicesScreen> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return AnimatedBuilder(
       animation: widget.store,
@@ -201,87 +200,88 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     )),
               ],
 
-              // Pair New PC Hero Card (Scan QR + Manual Connect)
+              // Compact IDM-Style Top Action Ribbon (Scan QR / Manual IP / Refresh)
               Container(
-                padding: const EdgeInsets.all(18),
+                padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(26),
-                  gradient: LinearGradient(
-                    colors: isDark
-                        ? [const Color(0xFF3730A3), const Color(0xFF1E3A8A)]
-                        : [const Color(0xFF4F46E5), const Color(0xFF2563EB)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: cs.outlineVariant),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Row(
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: const Icon(Icons.qr_code_scanner_rounded, color: Colors.white, size: 26),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _scanQr,
+                        icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
+                        label: const Text('Scan QR', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                        const SizedBox(width: 14),
-                        const Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Connect a PC',
-                                style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
-                              ),
-                              SizedBox(height: 2),
-                              Text(
-                                'Scan QR or connect manually over Wi-Fi, Hotspot, or USB',
-                                style: TextStyle(color: Colors.white70, fontSize: 12.5),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.icon(
-                            onPressed: _scanQr,
-                            icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-                            label: const Text('Scan QR', style: TextStyle(fontWeight: FontWeight.w800)),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: Colors.white,
-                              foregroundColor: const Color(0xFF0369A1),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                          ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _manualConnectDialog,
+                        icon: const Icon(Icons.link_rounded, size: 17),
+                        label: const Text('Manual IP', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _manualConnectDialog,
-                            icon: const Icon(Icons.link_rounded, size: 18),
-                            label: const Text('Manual IP', style: TextStyle(fontWeight: FontWeight.w700)),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              side: BorderSide(color: Colors.white.withValues(alpha: 0.6)),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                          ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      height: 40,
+                      width: 42,
+                      child: OutlinedButton(
+                        onPressed: widget.transferService.refreshOnlineStatuses,
+                        style: OutlinedButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                      ],
+                        child: const Icon(Icons.refresh_rounded, size: 19),
+                      ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 10),
+              // Compact Live Status Bar (mirrors PC bottom status bar)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: cs.outlineVariant),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: widget.store.devices.any((d) => d.isOnline) ? cs.secondary : cs.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Online PCs: ${widget.store.devices.where((d) => d.isOnline).length} / ${widget.store.devices.length}',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: cs.onSurface),
+                    ),
+                    const Spacer(),
+                    Text(
+                      'Wi-Fi / Hotspot / USB',
+                      style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
 
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,

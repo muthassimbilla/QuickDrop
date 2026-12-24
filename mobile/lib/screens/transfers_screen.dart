@@ -14,19 +14,28 @@ class TransfersScreen extends StatefulWidget {
 }
 
 class _TransfersScreenState extends State<TransfersScreen> {
-  String _dirFilter = 'receive'; // 'receive' or 'send'
+  String _mode = 'all'; // 'all', 'receive', 'send', 'active'
   String _catFilter = 'all';
+  String _query = '';
+  final TextEditingController _searchCtrl = TextEditingController();
 
   static const _categories = [
     ('all', 'All'),
     ('photos', 'Photos'),
     ('videos', 'Videos'),
+    ('audio', 'Audio'),
     ('documents', 'Documents'),
     ('programs', 'Programs'),
     ('archives', 'Archives'),
-    ('audio', 'Audio'),
     ('folders', 'Folders'),
+    ('other', 'Others'),
   ];
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
 
   String _fmtBytes(int bytes) {
     if (bytes < 1024) return '$bytes B';
@@ -41,36 +50,33 @@ class _TransfersScreenState extends State<TransfersScreen> {
     return '${bps.toStringAsFixed(0)} B/s';
   }
 
-  ({String cat, IconData icon, Color color, String badge}) _fileTypeMeta(TransferItem t) {
+  ({String cat, Color color, String badge}) _fileTypeMeta(TransferItem t) {
     if (t.isFolder) {
-      return (cat: 'folders', icon: Icons.folder_rounded, color: const Color(0xFFD97706), badge: 'FOLDER');
+      return (cat: 'folders', color: const Color(0xFFD97706), badge: 'DIR');
     }
     final ext = t.fileName.contains('.') ? t.fileName.split('.').last.toLowerCase() : '';
     if (const {'jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'bmp', 'svg'}.contains(ext)) {
-      return (cat: 'photos', icon: Icons.image_rounded, color: const Color(0xFF2563EB), badge: ext.toUpperCase());
+      return (cat: 'photos', color: const Color(0xFF2563EB), badge: 'IMG');
     }
     if (const {'mp4', 'mkv', 'mov', 'avi', 'webm', '3gp', 'm4v'}.contains(ext)) {
-      return (cat: 'videos', icon: Icons.movie_rounded, color: const Color(0xFF9333EA), badge: ext.toUpperCase());
+      return (cat: 'videos', color: const Color(0xFF9333EA), badge: 'VID');
     }
     if (const {'mp3', 'wav', 'flac', 'm4a', 'ogg', 'aac'}.contains(ext)) {
-      return (cat: 'audio', icon: Icons.audiotrack_rounded, color: const Color(0xFFDB2777), badge: ext.toUpperCase());
+      return (cat: 'audio', color: const Color(0xFFDB2777), badge: 'AUD');
     }
     if (ext == 'pdf') {
-      return (cat: 'documents', icon: Icons.picture_as_pdf_rounded, color: const Color(0xFFEF4444), badge: 'PDF');
+      return (cat: 'documents', color: const Color(0xFFEF4444), badge: 'PDF');
     }
     if (const {'zip', 'rar', '7z', 'tar', 'gz'}.contains(ext)) {
-      return (cat: 'archives', icon: Icons.folder_zip_rounded, color: const Color(0xFFB45309), badge: ext.toUpperCase());
+      return (cat: 'archives', color: const Color(0xFFB45309), badge: 'ZIP');
     }
-    if (const {'exe', 'msi', 'msix', 'appx', 'bat', 'cmd', 'ps1', 'iso', 'dmg', 'deb', 'rpm'}.contains(ext)) {
-      return (cat: 'programs', icon: Icons.desktop_windows_rounded, color: const Color(0xFF059669), badge: ext.toUpperCase());
-    }
-    if (const {'apk', 'xapk', 'apks', 'aab'}.contains(ext)) {
-      return (cat: 'programs', icon: Icons.android_rounded, color: const Color(0xFF10B981), badge: ext.toUpperCase());
+    if (const {'exe', 'msi', 'msix', 'appx', 'bat', 'cmd', 'ps1', 'iso', 'dmg', 'deb', 'rpm', 'apk', 'xapk', 'apks', 'aab'}.contains(ext)) {
+      return (cat: 'programs', color: const Color(0xFF059669), badge: ext.toUpperCase().substring(0, ext.length > 4 ? 4 : ext.length));
     }
     if (const {'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv', 'md', 'rtf'}.contains(ext)) {
-      return (cat: 'documents', icon: Icons.description_rounded, color: const Color(0xFF4F46E5), badge: ext.toUpperCase());
+      return (cat: 'documents', color: const Color(0xFF4F46E5), badge: ext.toUpperCase().substring(0, ext.length > 4 ? 4 : ext.length));
     }
-    return (cat: 'other', icon: Icons.insert_drive_file_rounded, color: const Color(0xFF64748B), badge: ext.isEmpty ? 'FILE' : ext.toUpperCase());
+    return (cat: 'other', color: const Color(0xFF64748B), badge: ext.isEmpty ? 'FILE' : ext.toUpperCase().substring(0, ext.length > 4 ? 4 : ext.length));
   }
 
   Future<void> _openFile(BuildContext context, TransferItem t) async {
@@ -89,13 +95,13 @@ class _TransfersScreenState extends State<TransfersScreen> {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        icon: Icon(Icons.folder_open_rounded, size: 34, color: Theme.of(ctx).colorScheme.primary),
-        title: const Text('Saved File Location', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w700)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        icon: Icon(Icons.folder_open_rounded, size: 32, color: Theme.of(ctx).colorScheme.primary),
+        title: const Text('Saved File Location', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
         content: SelectableText(
           t.filePath,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 13, height: 1.4),
+          style: const TextStyle(fontSize: 12.5, height: 1.4),
         ),
         actionsAlignment: MainAxisAlignment.center,
         actions: [
@@ -107,7 +113,7 @@ class _TransfersScreenState extends State<TransfersScreen> {
                 await AppDialog.success(context, title: 'Path Copied', message: 'File path copied to clipboard.');
               }
             },
-            icon: const Icon(Icons.copy_rounded, size: 17),
+            icon: const Icon(Icons.copy_rounded, size: 16),
             label: const Text('Copy Path'),
           ),
           FilledButton.icon(
@@ -122,10 +128,63 @@ class _TransfersScreenState extends State<TransfersScreen> {
                 );
               }
             },
-            icon: const Icon(Icons.open_in_new_rounded, size: 17),
+            icon: const Icon(Icons.open_in_new_rounded, size: 16),
             label: const Text('Open Folder'),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _modeChip(ColorScheme cs, String key, String label, int count, {bool live = false}) {
+    final active = _mode == key;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => setState(() => _mode = key),
+        child: Container(
+          height: 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? cs.primary : cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: active ? cs.primary : cs.outlineVariant),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Flexible(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: active ? Colors.white : cs.onSurface,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: active
+                      ? Colors.white.withValues(alpha: 0.22)
+                      : (live && count > 0 ? cs.secondary.withValues(alpha: 0.16) : cs.surfaceContainerHigh),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: active ? Colors.white : (live && count > 0 ? cs.secondary : cs.onSurfaceVariant),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -139,209 +198,296 @@ class _TransfersScreenState extends State<TransfersScreen> {
         final all = widget.transferService.queue;
         final recvList = all.where((t) => t.direction == 'receive').toList();
         final sentList = all.where((t) => t.direction != 'receive').toList();
-        var items = _dirFilter == 'receive' ? recvList : sentList;
+        final activeList = all.where((t) => t.status == TransferStatus.inProgress).toList();
+
+        final catCounts = <String, int>{};
+        for (final t in all) {
+          final c = _fileTypeMeta(t).cat;
+          catCounts[c] = (catCounts[c] ?? 0) + 1;
+        }
+
+        var items = switch (_mode) {
+          'receive' => recvList,
+          'send' => sentList,
+          'active' => activeList,
+          _ => all,
+        };
         if (_catFilter != 'all') {
           items = items.where((t) => _fileTypeMeta(t).cat == _catFilter).toList();
+        }
+        if (_query.isNotEmpty) {
+          final q = _query.toLowerCase();
+          items = items.where((t) =>
+            t.fileName.toLowerCase().contains(q) || t.deviceName.toLowerCase().contains(q)
+          ).toList();
         }
 
         return Column(
           children: [
+            // Compact Search Bar (mirrors PC IDM search)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
               child: SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<String>(
-                  segments: [
-                    ButtonSegment(
-                      value: 'receive',
-                      label: Text('Received (${recvList.length})'),
-                      icon: const Icon(Icons.download_rounded, size: 18),
+                height: 38,
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged: (v) => setState(() => _query = v.trim()),
+                  style: const TextStyle(fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: 'Search transfers by file or PC...',
+                    hintStyle: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+                    prefixIcon: Icon(Icons.search_rounded, size: 18, color: cs.onSurfaceVariant),
+                    suffixIcon: _query.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _query = '');
+                            },
+                          )
+                        : null,
+                    filled: true,
+                    fillColor: cs.surfaceContainerLow,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: cs.outlineVariant),
                     ),
-                    ButtonSegment(
-                      value: 'send',
-                      label: Text('Sent (${sentList.length})'),
-                      icon: const Icon(Icons.upload_rounded, size: 18),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: cs.outlineVariant),
                     ),
-                  ],
-                  selected: {_dirFilter},
-                  onSelectionChanged: (v) => setState(() => _dirFilter = v.first),
+                  ),
                 ),
               ),
             ),
+
+            // 4-Way Compact Mode Bar (All / Received / Sent / Active)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              child: Row(
+                children: [
+                  _modeChip(cs, 'all', 'All', all.length),
+                  const SizedBox(width: 6),
+                  _modeChip(cs, 'receive', 'Recv', recvList.length),
+                  const SizedBox(width: 6),
+                  _modeChip(cs, 'send', 'Sent', sentList.length),
+                  const SizedBox(width: 6),
+                  _modeChip(cs, 'active', 'Live', activeList.length, live: true),
+                ],
+              ),
+            ),
+
+            // Category Strip with Live Counts (mirrors PC Left Tree)
             SizedBox(
-              height: 44,
+              height: 38,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                 itemCount: _categories.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                separatorBuilder: (_, __) => const SizedBox(width: 6),
                 itemBuilder: (context, i) {
                   final (key, label) = _categories[i];
                   final selected = _catFilter == key;
-                  return ChoiceChip(
-                    label: Text(label, style: TextStyle(fontSize: 12.5, fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
-                    selected: selected,
-                    onSelected: (_) => setState(() => _catFilter = key),
-                    showCheckmark: false,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                  final cnt = key == 'all' ? all.length : (catCounts[key] ?? 0);
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () => setState(() => _catFilter = key),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected ? cs.primary.withValues(alpha: 0.14) : cs.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: selected ? cs.primary : cs.outlineVariant),
+                      ),
+                      child: Text(
+                        cnt > 0 ? '$label ($cnt)' : label,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                          color: selected ? cs.primary : cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
                   );
                 },
               ),
             ),
+
+            // Dense IDM-Style Transfer List
             Expanded(
               child: items.isEmpty
                   ? Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(32),
+                        padding: const EdgeInsets.all(28),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Container(
-                              padding: const EdgeInsets.all(20),
-                              decoration: BoxDecoration(
-                                color: cs.primaryContainer.withValues(alpha: 0.65),
-                                borderRadius: BorderRadius.circular(26),
-                              ),
-                              child: Icon(
-                                _dirFilter == 'receive' ? Icons.download_rounded : Icons.upload_rounded,
-                                size: 42,
-                                color: cs.primary,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
+                            Icon(Icons.swap_vert_rounded, size: 38, color: cs.onSurfaceVariant),
+                            const SizedBox(height: 10),
+                            const Text('No Matching Transfers', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 4),
                             Text(
-                              _catFilter == 'all'
-                                  ? (_dirFilter == 'receive' ? 'No Received Files Yet' : 'No Sent Files Yet')
-                                  : 'No Matching Files',
-                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              _dirFilter == 'receive'
-                                  ? 'Received files will appear here with filter, Open & Locate options.'
-                                  : 'Files you send from your phone will appear here with live transfer speed.',
+                              'Files you send or receive over LAN will appear here in a compact list.',
                               textAlign: TextAlign.center,
-                              style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13.5, height: 1.4),
+                              style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.5),
                             ),
                           ],
                         ),
                       ),
                     )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
-                      itemCount: items.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 12),
-                      itemBuilder: (context, i) {
-                        final t = items[i];
-                        final meta = _fileTypeMeta(t);
-                        final pct = (t.progress * 100).toStringAsFixed(0);
-                        final speed = t.speedBytesPerSec > 0
-                            ? '${_fmtSpeed(t.speedBytesPerSec)} • ETA ${t.etaText}'
-                            : t.status.name.toUpperCase();
+                  : Container(
+                      margin: const EdgeInsets.fromLTRB(12, 6, 12, 86),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: cs.outlineVariant),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: ListView.separated(
+                          padding: EdgeInsets.zero,
+                          itemCount: items.length,
+                          separatorBuilder: (_, __) => Divider(height: 1, thickness: 1, color: cs.outlineVariant.withValues(alpha: 0.6)),
+                          itemBuilder: (context, i) {
+                            final t = items[i];
+                            final meta = _fileTypeMeta(t);
+                            final isRecv = t.direction == 'receive';
+                            final isDone = t.status == TransferStatus.completed;
+                            final isProg = t.status == TransferStatus.inProgress;
+                            final pct = (t.progress * 100).toStringAsFixed(0);
+                            final statusText = isDone
+                                ? 'Completed'
+                                : (isProg
+                                    ? '$pct%${t.speedBytesPerSec > 0 ? ' • ${_fmtSpeed(t.speedBytesPerSec)}' : ''}'
+                                    : t.status.name.toUpperCase());
 
-                        return Container(
-                          decoration: BoxDecoration(
-                            color: cs.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(22),
-                            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.7)),
-                          ),
-                          padding: const EdgeInsets.all(15),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(10),
-                                    decoration: BoxDecoration(
-                                      color: meta.color.withValues(alpha: 0.14),
-                                      borderRadius: BorderRadius.circular(14),
-                                    ),
-                                    child: Icon(meta.icon, size: 22, color: meta.color),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                            return InkWell(
+                              onTap: isDone ? () => _openFile(context, t) : null,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
                                       children: [
-                                        Text(
-                                          t.fileName,
-                                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
-                                          overflow: TextOverflow.ellipsis,
+                                        // Color-coded type badge (identical to PC)
+                                        Container(
+                                          width: 38,
+                                          height: 24,
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            color: meta.color.withValues(alpha: 0.15),
+                                            borderRadius: BorderRadius.circular(5),
+                                          ),
+                                          child: Text(
+                                            meta.badge,
+                                            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: meta.color),
+                                          ),
                                         ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '${meta.badge} • ${t.deviceName}',
-                                          style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
-                                          overflow: TextOverflow.ellipsis,
+                                        const SizedBox(width: 7),
+                                        Icon(
+                                          isRecv ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
+                                          size: 14,
+                                          color: isRecv ? cs.secondary : cs.primary,
                                         ),
+                                        const SizedBox(width: 5),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                t.fileName,
+                                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Row(
+                                                children: [
+                                                  Text(
+                                                    '${_fmtBytes(t.totalBytes)} • ${t.deviceName} • ',
+                                                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                  Flexible(
+                                                    child: Text(
+                                                      statusText,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 11,
+                                                        fontWeight: FontWeight.w700,
+                                                        color: isDone
+                                                            ? cs.secondary
+                                                            : (t.status == TransferStatus.failed ? Colors.redAccent : cs.primary),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        if (isDone) ...[
+                                          if (isRecv)
+                                            IconButton(
+                                              tooltip: 'Locate Folder',
+                                              visualDensity: VisualDensity.compact,
+                                              icon: Icon(Icons.folder_open_rounded, size: 18, color: cs.onSurfaceVariant),
+                                              onPressed: () => _locatePath(context, t),
+                                            ),
+                                          SizedBox(
+                                            height: 26,
+                                            child: FilledButton(
+                                              onPressed: () => _openFile(context, t),
+                                              style: FilledButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                                minimumSize: Size.zero,
+                                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                              ),
+                                              child: const Text('Open', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                                            ),
+                                          ),
+                                        ] else if (!isRecv) ...[
+                                          if (isProg)
+                                            IconButton(
+                                              tooltip: 'Pause',
+                                              visualDensity: VisualDensity.compact,
+                                              icon: const Icon(Icons.pause_rounded, size: 19),
+                                              onPressed: () => widget.transferService.pauseTransfer(t),
+                                            ),
+                                          if (t.status == TransferStatus.paused || t.status == TransferStatus.failed)
+                                            IconButton(
+                                              tooltip: 'Resume',
+                                              visualDensity: VisualDensity.compact,
+                                              icon: Icon(Icons.play_arrow_rounded, size: 19, color: cs.primary),
+                                              onPressed: () => widget.transferService.resumeTransfer(t),
+                                            ),
+                                        ],
                                       ],
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text('$pct%', style: TextStyle(fontWeight: FontWeight.w800, color: cs.primary, fontSize: 14)),
-                                ],
-                              ),
-                              const SizedBox(height: 12),
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: TweenAnimationBuilder<double>(
-                                  tween: Tween<double>(end: t.progress.clamp(0.0, 1.0)),
-                                  duration: const Duration(milliseconds: 140),
-                                  curve: Curves.easeOut,
-                                  builder: (_, val, __) => LinearProgressIndicator(value: val, minHeight: 7),
+                                    if (isProg) ...[
+                                      const SizedBox(height: 6),
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(4),
+                                        child: LinearProgressIndicator(
+                                          value: t.progress.clamp(0.0, 1.0),
+                                          minHeight: 5,
+                                        ),
+                                      ),
+                                    ],
+                                    if (t.errorMessage != null) ...[
+                                      const SizedBox(height: 4),
+                                      Text(t.errorMessage!, style: const TextStyle(color: Colors.redAccent, fontSize: 11)),
+                                    ],
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 8),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text('${_fmtBytes(t.sentBytes)} / ${_fmtBytes(t.totalBytes)}', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-                                  Text(speed, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
-                                ],
-                              ),
-                              if (t.errorMessage != null) ...[
-                                const SizedBox(height: 6),
-                                Text(t.errorMessage!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
-                              ],
-                              const SizedBox(height: 10),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                children: [
-                                  if (t.status == TransferStatus.completed) ...[
-                                    if (t.direction == 'receive') ...[
-                                      OutlinedButton.icon(
-                                        onPressed: () => _locatePath(context, t),
-                                        icon: const Icon(Icons.folder_open_rounded, size: 17),
-                                        label: const Text('Locate'),
-                                      ),
-                                      const SizedBox(width: 8),
-                                    ],
-                                    FilledButton.tonalIcon(
-                                      onPressed: () => _openFile(context, t),
-                                      icon: const Icon(Icons.open_in_new_rounded, size: 17),
-                                      label: const Text('Open'),
-                                    ),
-                                  ] else if (t.direction == 'send') ...[
-                                    if (t.status == TransferStatus.inProgress)
-                                      TextButton.icon(
-                                        onPressed: () => widget.transferService.pauseTransfer(t),
-                                        icon: const Icon(Icons.pause_rounded, size: 18),
-                                        label: const Text('Pause'),
-                                      ),
-                                    if (t.status == TransferStatus.paused || t.status == TransferStatus.failed)
-                                      FilledButton.tonalIcon(
-                                        onPressed: () => widget.transferService.resumeTransfer(t),
-                                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                                        label: const Text('Resume'),
-                                      ),
-                                  ],
-                                ],
-                              ),
-                            ],
-                          ),
-                        );
-                      },
+                            );
+                          },
+                        ),
+                      ),
                     ),
             ),
           ],

@@ -50,6 +50,20 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
       }
       return false;
     }
+    if (!dev.isOnline) {
+      await widget.transferService.refreshOnlineStatuses();
+      final refreshed = _device;
+      if (refreshed == null || !refreshed.isOnline) {
+        if (mounted) {
+          await AppDialog.warning(
+            context,
+            title: 'Device Offline',
+            message: '${dev.name} is currently offline. Open QuickDrop on your PC on the same Wi-Fi/Hotspot and try again.',
+          );
+        }
+        return false;
+      }
+    }
     return true;
   }
 

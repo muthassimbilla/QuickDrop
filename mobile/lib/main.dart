@@ -99,7 +99,7 @@ class _QuickDropRootState extends State<QuickDropRoot> {
   }
 
   ThemeData _buildDarkTheme() {
-    const primary = Color(0xFF818CF8);
+    const primary = Color(0xFF6366F1);
     const secondary = Color(0xFF34D399);
     const bg = Color(0xFF0B0F1A);
     const surface = Color(0xFF131A2B);
@@ -115,6 +115,7 @@ class _QuickDropRootState extends State<QuickDropRoot> {
       surfaceContainerLow: surface,
       surfaceContainer: surface,
       surfaceContainerHigh: surfaceHigh,
+      onPrimary: Colors.white,
       primaryContainer: const Color(0xFF282E58),
       onPrimaryContainer: const Color(0xFFE0E7FF),
       outlineVariant: const Color(0xFF23304A),
