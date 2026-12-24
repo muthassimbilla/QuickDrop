@@ -1152,10 +1152,6 @@ func (s *Server) handleReceiveClipboardImage(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleLocalClipboardPreview(w http.ResponseWriter, r *http.Request) {
-	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
-	}
 	if imgBytes, err := platform.ReadClipboardImage(); err == nil && len(imgBytes) > 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"type":     "image",
@@ -1184,6 +1180,10 @@ func (s *Server) handleLocalSendClipboard(w http.ResponseWriter, r *http.Request
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Target device is required."})
+		return
+	}
+	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
 	if imgBytes, err := platform.ReadClipboardImage(); err == nil && len(imgBytes) > 0 {
@@ -1364,10 +1364,6 @@ func (s *Server) handleRemoteScreenshot(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
-	}
 	pngBytes, err := platform.CaptureScreenshotPNG()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -1399,6 +1395,10 @@ func (s *Server) handleLocalSendScreenshot(w http.ResponseWriter, r *http.Reques
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Target device is required."})
+		return
+	}
+	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
 	pngBytes, err := platform.CaptureScreenshotPNG()
@@ -2011,7 +2011,7 @@ table.idm-table td {
     <div class="sb-right">
       <span class="sb-link" id="sbDir" onclick="openSaveDir()" title="Click to open Receive Folder">Save to: ...</span>
       <span class="sb-sep"></span>
-      <span>QuickDrop LAN v1.3.4</span>
+      <span>QuickDrop LAN v1.3.5</span>
     </div>
   </div>
 </div>
