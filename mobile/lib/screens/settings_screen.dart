@@ -17,7 +17,6 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObserver {
   bool _batteryExempt = true;
-  bool _otpAccessGranted = false;
 
   @override
   void initState() {
@@ -42,9 +41,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   Future<void> _checkBatteryStatus() async {
     if (!Platform.isAndroid) return;
     final granted = await Permission.ignoreBatteryOptimizations.isGranted;
-    final otpOk = await NativeBridge.isOtpAccessGranted();
     if (mounted) {
-      setState(() { _batteryExempt = granted; _otpAccessGranted = otpOk; });
+      setState(() { _batteryExempt = granted; });
     }
   }
 
@@ -209,29 +207,6 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     value: s.autoSyncClipboard,
                     onChanged: (v) {
                       s.autoSyncClipboard = v;
-                      widget.store.saveSettings();
-                    },
-                  ),
-                  const Divider(height: 1),
-                  SwitchListTile(
-                    title: const Text('Mirror Phone OTPs to PC', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text(_otpAccessGranted
-                        ? 'Sends ONLY verification OTP codes to your PC popup'
-                        : 'Requires Notification Access permission for OTP detection'),
-                    value: s.otpMirrorEnabled,
-                    onChanged: (v) async {
-                      if (v && !_otpAccessGranted) {
-                        final open = await AppDialog.confirm(
-                          context,
-                          title: 'Enable OTP Access',
-                          message: 'Allow QuickDrop OTP Mirror in Android Notification Access so ONLY verification OTP codes can be sent to your PC.',
-                          confirmLabel: 'Open Settings',
-                        );
-                        if (open) {
-                          await NativeBridge.openOtpAccessSettings();
-                        }
-                      }
-                      s.otpMirrorEnabled = v;
                       widget.store.saveSettings();
                     },
                   ),

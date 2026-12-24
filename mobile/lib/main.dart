@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -49,8 +48,6 @@ class _QuickDropRootState extends State<QuickDropRoot> {
       unawaited(NativeBridge.startBackgroundService());
     }
     unawaited(_transferService.refreshOnlineStatuses());
-    _store.addListener(_syncOtpNative);
-    _syncOtpNative();
     _startClipboardSyncWatcher();
   }
 
@@ -60,20 +57,7 @@ class _QuickDropRootState extends State<QuickDropRoot> {
   @override
   void dispose() {
     _clipSyncTimer?.cancel();
-    _store.removeListener(_syncOtpNative);
     super.dispose();
-  }
-
-  void _syncOtpNative() {
-    final pcs = _store.devices
-        .where((d) => d.deviceType == 'pc')
-        .map((d) => {'ip': d.ip, 'port': d.port, 'token': d.authToken})
-        .toList();
-    unawaited(NativeBridge.syncOtpConfig(
-      enabled: _store.settings.otpMirrorEnabled,
-      deviceId: _store.settings.deviceId,
-      pcsJson: jsonEncode(pcs),
-    ));
   }
 
   void _startClipboardSyncWatcher() {

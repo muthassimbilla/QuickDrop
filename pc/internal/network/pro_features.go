@@ -26,7 +26,7 @@ import (
 )
 
 var (
-	buildVersion = "v1.4.1"
+	buildVersion = "v1.4.2"
 	buildRepo    = ""
 )
 
@@ -96,10 +96,6 @@ func (s *Server) registerProRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/local/api/phone/list", s.handleLocalPhoneList)
 	mux.HandleFunc("/local/api/phone/pull", s.handleLocalPhonePull)
 
-	// Phone OTP-Only Mirror
-	mux.HandleFunc("/api/otp", s.handleReceiveOTP)
-	mux.HandleFunc("/local/otp", s.handleLocalOTPPage)
-	mux.HandleFunc("/local/api/otp/latest", s.handleLocalOTPLatest)
 
 	// GitHub Auto-Update Checker
 	mux.HandleFunc("/local/api/check-update", s.handleLocalCheckUpdate)

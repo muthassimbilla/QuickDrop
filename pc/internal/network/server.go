@@ -1849,40 +1849,6 @@ table.idm-table td {
         <span>Active</span><span class="tree-cnt live" id="c-act">0</span>
       </div>
 
-      <div class="tree-head">Categories</div>
-      <div class="tree-item" data-nav="tr" data-mode="cat:photos" onclick="selectTree('cat:photos')">
-        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
-        <span>Photos</span><span class="tree-cnt" id="c-photos">0</span>
-      </div>
-      <div class="tree-item" data-nav="tr" data-mode="cat:videos" onclick="selectTree('cat:videos')">
-        <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-        <span>Videos</span><span class="tree-cnt" id="c-videos">0</span>
-      </div>
-      <div class="tree-item" data-nav="tr" data-mode="cat:audio" onclick="selectTree('cat:audio')">
-        <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-        <span>Audio</span><span class="tree-cnt" id="c-audio">0</span>
-      </div>
-      <div class="tree-item" data-nav="tr" data-mode="cat:documents" onclick="selectTree('cat:documents')">
-        <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
-        <span>Documents</span><span class="tree-cnt" id="c-documents">0</span>
-      </div>
-      <div class="tree-item" data-nav="tr" data-mode="cat:archives" onclick="selectTree('cat:archives')">
-        <svg viewBox="0 0 24 24"><path d="M21 8v13H3V8M1 3h22v5H1zM10 12h4"/></svg>
-        <span>Archives</span><span class="tree-cnt" id="c-archives">0</span>
-      </div>
-      <div class="tree-item" data-nav="tr" data-mode="cat:programs" onclick="selectTree('cat:programs')">
-        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></svg>
-        <span>Programs</span><span class="tree-cnt" id="c-programs">0</span>
-      </div>
-      <div class="tree-item" data-nav="tr" data-mode="cat:folders" onclick="selectTree('cat:folders')">
-        <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-        <span>Folders</span><span class="tree-cnt" id="c-folders">0</span>
-      </div>
-      <div class="tree-item" data-nav="tr" data-mode="cat:other" onclick="selectTree('cat:other')">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
-        <span>Others</span><span class="tree-cnt" id="c-other">0</span>
-      </div>
-
       <div class="tree-head">Tools</div>
       <div class="tree-item" data-nav="webshare" onclick="switchTab('webshare');loadWebShare()">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
@@ -2042,7 +2008,6 @@ table.idm-table td {
               <div class="chk-row"><span>Save Clipboard History (30 Items)</span><input type="checkbox" id="s_save_clipboard_history"></div>
               <div class="chk-row"><span>Auto-Open Links Sent from Phone</span><input type="checkbox" id="s_auto_open_links"></div>
               <div class="chk-row"><span>Auto Two-Way Clipboard Sync (Live)</span><input type="checkbox" id="s_auto_sync_clipboard"></div>
-              <div class="chk-row"><span>Show Incoming Phone OTP Popup</span><input type="checkbox" id="s_otp_mirror_popup"></div>
             </div>
 
             <div class="set-card">
@@ -2356,7 +2321,6 @@ async function loadState() {
       document.getElementById('s_allow_screenshot').checked = !!s.allow_screenshot;
       document.getElementById('s_auto_open_links').checked = !!s.auto_open_links;
       document.getElementById('s_auto_sync_clipboard').checked = !!s.auto_sync_clipboard;
-      document.getElementById('s_otp_mirror_popup').checked = s.otp_mirror_popup !== false;
       document.getElementById('s_auto_copy_text').checked = !!s.auto_copy_text;
       document.getElementById('s_save_clipboard_history').checked = !!s.save_clipboard_history;
       document.getElementById('s_floating_bubble').checked = !!s.floating_bubble;
@@ -2564,7 +2528,6 @@ async function saveSettings() {
     allow_screenshot: document.getElementById('s_allow_screenshot').checked,
     auto_open_links: document.getElementById('s_auto_open_links').checked,
     auto_sync_clipboard: document.getElementById('s_auto_sync_clipboard').checked,
-    otp_mirror_popup: document.getElementById('s_otp_mirror_popup').checked,
     auto_copy_text: document.getElementById('s_auto_copy_text').checked,
     save_clipboard_history: document.getElementById('s_save_clipboard_history').checked,
     floating_bubble: document.getElementById('s_floating_bubble').checked,

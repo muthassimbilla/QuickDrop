@@ -67,7 +67,6 @@ jobs:
           mkdir -p android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile
           cp android_native/MainActivity.kt android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile/MainActivity.kt
           cp android_native/QuickDropBackgroundService.kt android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile/QuickDropBackgroundService.kt
-          cp android_native/OtpNotificationService.kt android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile/OtpNotificationService.kt
 
           # Enable parallel & cached Gradle execution for ultra-fast builds
           cat >> android/gradle.properties << 'EOF'

@@ -71,30 +71,6 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     } catch (_: Exception) { result.success(false) }
                 }
-                "isOtpAccessGranted" -> {
-                    val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
-                    result.success(flat.contains(packageName))
-                }
-                "openOtpAccessSettings" -> {
-                    try {
-                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
-                        result.success(true)
-                    } catch (_: Exception) { result.success(false) }
-                }
-                "syncOtpConfig" -> {
-                    val enabled = call.argument<Boolean>("enabled") ?: false
-                    val deviceId = call.argument<String>("device_id") ?: ""
-                    val pcsJson = call.argument<String>("pcs_json") ?: "[]"
-                    getSharedPreferences(OtpNotificationService.PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit()
-                        .putBoolean("otp_mirror_enabled", enabled)
-                        .putString("device_id", deviceId)
-                        .putString("paired_pcs_json", pcsJson)
-                        .apply()
-                    result.success(true)
-                }
                 else -> result.notImplemented()
             }
         }

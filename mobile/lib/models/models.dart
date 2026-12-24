@@ -125,7 +125,6 @@ class AppSettings {
   bool saveClipboardHistory;
   bool backgroundReceiverService;
   bool autoSyncClipboard;
-  bool otpMirrorEnabled;
   String duplicatePolicy; // "auto_rename", "overwrite", "skip"
   String themeMode; // "system", "light", "dark"
 
@@ -141,7 +140,6 @@ class AppSettings {
     this.saveClipboardHistory = true,
     this.backgroundReceiverService = true,
     this.autoSyncClipboard = false,
-    this.otpMirrorEnabled = false,
     this.duplicatePolicy = 'auto_rename',
     this.themeMode = 'system',
   });
@@ -158,7 +156,6 @@ class AppSettings {
         'save_clipboard_history': saveClipboardHistory,
         'background_receiver_service': backgroundReceiverService,
         'auto_sync_clipboard': autoSyncClipboard,
-        'otp_mirror_enabled': otpMirrorEnabled,
         'duplicate_policy': duplicatePolicy,
         'theme_mode': themeMode,
       };
@@ -175,7 +172,6 @@ class AppSettings {
         saveClipboardHistory: j['save_clipboard_history'] ?? true,
         backgroundReceiverService: j['background_receiver_service'] ?? true,
         autoSyncClipboard: j['auto_sync_clipboard'] ?? false,
-        otpMirrorEnabled: j['otp_mirror_enabled'] ?? false,
         duplicatePolicy: j['duplicate_policy'] ?? 'auto_rename',
         themeMode: j['theme_mode'] ?? 'system',
       );
