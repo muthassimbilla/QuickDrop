@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"github.com/jchv/go-webview2"
@@ -24,20 +25,31 @@ var (
 	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
 	procSetWindowPos        = user32.NewProc("SetWindowPos")
 	procSendMessageW        = user32.NewProc("SendMessageW")
+	procPostMessageW        = user32.NewProc("PostMessageW")
+	procSetWindowLongPtrW   = user32.NewProc("SetWindowLongPtrW")
+	procCallWindowProcW     = user32.NewProc("CallWindowProcW")
+	procDestroyWindow       = user32.NewProc("DestroyWindow")
 	procExtractIconW        = shell32.NewProc("ExtractIconW")
 )
 
 const (
+	swHide             = 0
+	swShow             = 5
 	swRestore          = 9
 	swpNoSize          = 0x0001
 	swpNoMove          = 0x0002
 	swpShowWindow      = 0x0040
+	wmClose            = 0x0010
 	wmSetIcon          = 0x0080
+	wmAppForceClose    = 0x8000 + 99
 	iconSmall          = 0
 	iconBig            = 1
 	dwmwaDarkMode      = 20
 	dwmwaDarkModeOlder = 19
+	gwlpWndProc        = -4
 )
+
+var origWndProc uintptr
 
 const nativeLockdownJS = `
 (function() {
@@ -65,37 +77,81 @@ const nativeLockdownJS = `
 })();
 `
 
-func windowMetaForURL(url string) (title string, fixed bool, topmost bool) {
+func windowMetaForURL(url string) (title string, fixed bool, topmost bool, keepalive bool) {
 	switch {
 	case strings.Contains(url, "/local/qr"):
-		return "Pair Device — QuickDrop LAN", true, true
+		return "Pair Device — QuickDrop LAN", true, true, false
 	case strings.Contains(url, "/local/approval"):
-		return "Incoming Transfer — QuickDrop LAN", true, true
+		return "Incoming Transfer — QuickDrop LAN", true, true, false
 	case strings.Contains(url, "/local/bubble"):
-		return "QuickDrop Drop Bubble", true, true
+		return "QuickDrop Drop Bubble", true, true, false
 	default:
-		return "QuickDrop LAN", false, false
+		return "QuickDrop LAN", false, false, true
 	}
 }
 
-func focusExistingWindowByTitle(title string) bool {
+func findWindowByTitle(title string) uintptr {
 	titlePtr, err := windows.UTF16PtrFromString(title)
 	if err != nil {
-		return false
+		return 0
 	}
 	hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr)))
+	return hwnd
+}
+
+func focusExistingWindowByTitle(title string) bool {
+	hwnd := findWindowByTitle(title)
 	if hwnd == 0 {
 		return false
 	}
+	procShowWindow.Call(hwnd, swShow)
 	procShowWindow.Call(hwnd, swRestore)
 	procSetForegroundWindow.Call(hwnd)
 	return true
 }
 
+// PrewarmHubWindow starts the main QuickDrop Hub window hidden in the background so opening it later is 0ms instant.
+func PrewarmHubWindow(port int) {
+	if findWindowByTitle("QuickDrop LAN") != 0 {
+		return
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/local/send#send", port)
+	cmd := exec.Command(exePath,
+		"--ui-window",
+		"--url", url,
+		"--title", "QuickDrop LAN",
+		"--w", "1020",
+		"--h", "640",
+		"--fixed", "0",
+		"--topmost", "0",
+		"--keepalive", "1",
+		"--hidden", "1",
+	)
+	_ = cmd.Start()
+}
+
+// CloseWarmHubWindow cleanly terminates the hidden warm Hub window when exiting QuickDrop from the tray.
+func CloseWarmHubWindow() {
+	for _, title := range []string{
+		"QuickDrop LAN",
+		"Pair Device — QuickDrop LAN",
+		"Incoming Transfer — QuickDrop LAN",
+		"QuickDrop Drop Bubble",
+	} {
+		if hwnd := findWindowByTitle(title); hwnd != 0 {
+			procPostMessageW.Call(hwnd, wmAppForceClose, 0, 0)
+		}
+	}
+}
+
 func OpenCompactPopup(url string, width, height int) error {
-	title, fixed, topmost := windowMetaForURL(url)
-	// Reuse existing native window if already open (except when switching specific Hub hash tabs)
-	if !strings.Contains(url, "#") && focusExistingWindowByTitle(title) {
+	title, fixed, topmost, keepalive := windowMetaForURL(url)
+	// Instant 0ms show if already warm/open (works for Hub, QR, Approval, Bubble!)
+	if focusExistingWindowByTitle(title) {
 		return nil
 	}
 
@@ -103,13 +159,11 @@ func OpenCompactPopup(url string, width, height int) error {
 	if err != nil {
 		return openEdgeFallback(url, width, height)
 	}
-	fixedFlag := "0"
-	if fixed {
-		fixedFlag = "1"
-	}
-	topFlag := "0"
-	if topmost {
-		topFlag = "1"
+	b2s := func(b bool) string {
+		if b {
+			return "1"
+		}
+		return "0"
 	}
 	cmd := exec.Command(exePath,
 		"--ui-window",
@@ -117,25 +171,46 @@ func OpenCompactPopup(url string, width, height int) error {
 		"--title", title,
 		"--w", fmt.Sprintf("%d", width),
 		"--h", fmt.Sprintf("%d", height),
-		"--fixed", fixedFlag,
-		"--topmost", topFlag,
+		"--fixed", b2s(fixed),
+		"--topmost", b2s(topmost),
+		"--keepalive", b2s(keepalive),
+		"--hidden", "0",
 	)
 	return cmd.Start()
+}
+
+func keepaliveWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if msg == wmClose {
+		procShowWindow.Call(hwnd, swHide)
+		return 0
+	}
+	if msg == wmAppForceClose {
+		procDestroyWindow.Call(hwnd)
+		return 0
+	}
+	ret, _, _ := procCallWindowProcW.Call(origWndProc, hwnd, uintptr(msg), wParam, lParam)
+	return ret
 }
 
 func RunNativeWindowFromArgs(args []string) {
 	fs := flag.NewFlagSet("ui-window", flag.ContinueOnError)
 	urlStr := fs.String("url", "", "URL to display")
 	title := fs.String("title", "QuickDrop LAN", "Window title")
-	width := fs.Int("w", 920, "Window width")
-	height := fs.Int("h", 600, "Window height")
+	width := fs.Int("w", 1020, "Window width")
+	height := fs.Int("h", 640, "Window height")
 	fixed := fs.Int("fixed", 0, "Fixed window size")
 	topmost := fs.Int("topmost", 0, "Always on top")
+	keepalive := fs.Int("keepalive", 0, "Hide instead of close on X")
+	hidden := fs.Int("hidden", 0, "Start hidden for 0ms pre-warm")
 	_ = fs.Parse(args)
 
 	if *urlStr == "" {
 		return
 	}
+
+	// Strip unused Chromium/Edge background subsystems for minimal RAM & instant startup
+	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+		"--disable-background-networking --disable-default-apps --disable-extensions --disable-sync --disable-component-update --no-first-run")
 
 	dark := IsWindowsDarkMode()
 	if dark {
@@ -153,7 +228,7 @@ func RunNativeWindowFromArgs(args []string) {
 
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
-		AutoFocus: true,
+		AutoFocus: *hidden == 0,
 		DataPath:  dataDir,
 		WindowOptions: webview2.WindowOptions{
 			Title:  *title,
@@ -164,7 +239,9 @@ func RunNativeWindowFromArgs(args []string) {
 		},
 	})
 	if w == nil {
-		_ = openEdgeFallback(*urlStr, *width, *height)
+		if *hidden == 0 {
+			_ = openEdgeFallback(*urlStr, *width, *height)
+		}
 		return
 	}
 	defer w.Destroy()
@@ -172,6 +249,14 @@ func RunNativeWindowFromArgs(args []string) {
 	hwnd := uintptr(w.Window())
 	if hwnd != 0 {
 		applyNativeWindowChrome(hwnd, dark, *topmost == 1)
+		if *keepalive == 1 {
+			cb := syscall.NewCallback(keepaliveWndProc)
+			idx := gwlpWndProc
+			origWndProc, _, _ = procSetWindowLongPtrW.Call(hwnd, uintptr(idx), cb)
+		}
+		if *hidden == 1 {
+			procShowWindow.Call(hwnd, swHide)
+		}
 	}
 
 	hint := webview2.HintNone
@@ -185,7 +270,6 @@ func RunNativeWindowFromArgs(args []string) {
 }
 
 func applyNativeWindowChrome(hwnd uintptr, dark bool, topmost bool) {
-	// 1. Native Windows 11 Dark/Light title bar
 	var darkVal int32
 	if dark {
 		darkVal = 1
@@ -193,7 +277,6 @@ func applyNativeWindowChrome(hwnd uintptr, dark bool, topmost bool) {
 	procDwmSetWindowAttr.Call(hwnd, dwmwaDarkMode, uintptr(unsafe.Pointer(&darkVal)), unsafe.Sizeof(darkVal))
 	procDwmSetWindowAttr.Call(hwnd, dwmwaDarkModeOlder, uintptr(unsafe.Pointer(&darkVal)), unsafe.Sizeof(darkVal))
 
-	// 2. Apply embedded QuickDrop .exe icon directly to window title bar & taskbar
 	if exePath, err := os.Executable(); err == nil {
 		if exePtr, err := windows.UTF16PtrFromString(exePath); err == nil {
 			hIcon, _, _ := procExtractIconW.Call(0, uintptr(unsafe.Pointer(exePtr)), 0)
@@ -204,9 +287,8 @@ func applyNativeWindowChrome(hwnd uintptr, dark bool, topmost bool) {
 		}
 	}
 
-	// 3. Always-on-top for compact popups (QR, Incoming Approval, Floating Drop Bubble)
 	if topmost {
-		hwndTopmost := ^uintptr(0) // HWND_TOPMOST = -1
+		hwndTopmost := ^uintptr(0)
 		procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpShowWindow)
 	}
 }

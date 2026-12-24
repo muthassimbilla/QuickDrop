@@ -80,3 +80,7 @@ func SendMediaKey(action string) error {
 }
 
 func RunNativeWindowFromArgs(args []string) {}
+
+func PrewarmHubWindow(port int) {}
+
+func CloseWarmHubWindow() {}

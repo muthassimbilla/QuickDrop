@@ -47,7 +47,8 @@ func (a *App) onReady() {
 			select {
 			case <-mHub.ClickedCh:
 				port := a.cfg.Get().Port
-				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#send", port), 920, 600)
+				a.srv.SwitchHubTab("send")
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#send", port), 1020, 640)
 
 			case <-mQR.ClickedCh:
 				port := a.cfg.Get().Port
@@ -62,7 +63,8 @@ func (a *App) onReady() {
 
 			case <-mSettings.ClickedCh:
 				port := a.cfg.Get().Port
-				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#settings", port), 920, 600)
+				a.srv.SwitchHubTab("settings")
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#settings", port), 1020, 640)
 
 			case <-mQuit.ClickedCh:
 				systray.Quit()

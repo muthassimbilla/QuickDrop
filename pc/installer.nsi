@@ -51,8 +51,9 @@ Var WelcomeText
 
 !define MUI_FINISHPAGE_TITLE "QuickDrop LAN ${VERSION} is Ready"
 !define MUI_FINISHPAGE_TEXT "QuickDrop LAN has been installed on your PC.$\r$\n$\r$\nYour paired devices and settings are preserved across upgrades."
-!define MUI_FINISHPAGE_RUN "$INSTDIR\QuickDrop.exe"
+!define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Launch QuickDrop LAN now"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchQuickDrop
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
@@ -66,6 +67,10 @@ Var WelcomeText
 !insertmacro MUI_UNPAGE_FINISH
 
 !insertmacro MUI_LANGUAGE "English"
+
+Function LaunchQuickDrop
+  ExecShell "" "$INSTDIR\QuickDrop.exe"
+FunctionEnd
 
 Function .onInit
   ReadRegStr $PrevVersion HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuickDropLAN" "DisplayVersion"

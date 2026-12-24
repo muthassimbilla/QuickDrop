@@ -87,7 +87,14 @@ func main() {
 		log.Fatalf("Failed to start transfer server: %v", err)
 	}
 
+	// Pre-warm native Hub window silently in background for 0ms instant open
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		platform.PrewarmHubWindow(c.Port)
+	}()
+
 	appTray := tray.New(cfg, srv, func() {
+		platform.CloseWarmHubWindow()
 		platform.SetKeepAwake(false)
 		disc.Stop()
 		srv.Stop()
