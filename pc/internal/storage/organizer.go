@@ -19,7 +19,7 @@ var requiredSubfolders = []string{
 	filepath.Join("Documents", "Text"),
 	filepath.Join("Documents", "Other"),
 	"Apps",
-	"Update Programs",
+	"Programs",
 	"Others",
 	"Folders",
 }
@@ -89,7 +89,7 @@ func CategorySubfolder(filename string) string {
 	case ".apk", ".xapk", ".apks", ".aab":
 		return "Apps"
 	case ".exe", ".msi", ".msix", ".appx", ".bat", ".cmd", ".ps1", ".vbs", ".reg", ".cab", ".iso", ".dmg", ".pkg", ".deb", ".rpm", ".appimage":
-		return "Update Programs"
+		return "Programs"
 	default:
 		return "Others"
 	}

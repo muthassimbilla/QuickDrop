@@ -31,29 +31,50 @@ jobs:
       - name: Compute Version & Filenames
         id: meta
         run: |
-          VER="v1.2.${{ github.run_number }}"
+          RUN="${{ github.run_number }}"
+          VER="v1.3.${RUN}"
+          NUMVER="1.3.${RUN}.0"
           EXE="QuickDrop-PC-Portable-${VER}.exe"
           SETUP="QuickDrop-PC-Setup-${VER}.exe"
           ERR="QuickDrop-PC-${VER}-error.txt"
+          echo "run_num=$RUN" >> $GITHUB_OUTPUT
           echo "version=$VER" >> $GITHUB_OUTPUT
+          echo "num_version=$NUMVER" >> $GITHUB_OUTPUT
           echo "exe_name=$EXE" >> $GITHUB_OUTPUT
           echo "setup_name=$SETUP" >> $GITHUB_OUTPUT
           echo "err_file=$ERR" >> $GITHUB_OUTPUT
 
-      - name: Cross-Compile Windows EXE & Build NSIS Installer Setup
+      - name: Cross-Compile Native Windows EXE, Embed VersionInfo, Sign & Build Pro MUI2 Setup
         env:
           CGO_ENABLED: 0
           GOOS: windows
           GOARCH: amd64
+          WIN_CERT_BASE64: ${{ secrets.WIN_CERT_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
         run: |
           VER="${{ steps.meta.outputs.version }}"
+          NUMVER="${{ steps.meta.outputs.num_version }}"
           EXE="${{ steps.meta.outputs.exe_name }}"
           SETUP="${{ steps.meta.outputs.setup_name }}"
           ERR="${{ steps.meta.outputs.err_file }}"
+          SIGNED="Unsigned"
           set -o pipefail
           (
-            GOOS=linux GOARCH=amd64 go run github.com/akavel/rsrc@latest -arch amd64 -ico assets/quickdrop.ico -o rsrc_windows_amd64.syso &&             go mod tidy &&             go build -trimpath -ldflags="-H windowsgui -s -w -X main.AppVersion=${VER}" -o "${EXE}" . &&             sudo apt-get update -qq && sudo apt-get install -y -qq nsis &&             makensis -DVERSION="${VER}" -DEXE_PATH="${EXE}" -DOUT_SETUP="${SETUP}" installer.nsi
+            GOOS=linux GOARCH=amd64 go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest               -64 -icon=assets/quickdrop.ico -manifest=quickdrop.manifest               -file-version="${NUMVER}" -product-version="${NUMVER}"               -o resource_windows_amd64.syso &&             go mod tidy &&             go build -trimpath -ldflags="-H windowsgui -s -w -X main.AppVersion=${VER}" -o "${EXE}" . &&             sudo apt-get update -qq && sudo apt-get install -y -qq nsis osslsigncode &&             if [ -n "${WIN_CERT_BASE64}" ] && [ -n "${WIN_CERT_PASSWORD}" ]; then
+              echo "${WIN_CERT_BASE64}" | base64 -d > cert.pfx
+              osslsigncode sign -pkcs12 cert.pfx -pass "${WIN_CERT_PASSWORD}" -n "QuickDrop LAN" -h sha256 -t http://timestamp.digicert.com -in "${EXE}" -out "${EXE}.signed" ||                 osslsigncode sign -pkcs12 cert.pfx -pass "${WIN_CERT_PASSWORD}" -n "QuickDrop LAN" -h sha256 -in "${EXE}" -out "${EXE}.signed"
+              mv "${EXE}.signed" "${EXE}"
+            fi &&             makensis -DVERSION="${VER}" -DNUMVER="${NUMVER}" -DEXE_PATH="${EXE}" -DOUT_SETUP="${SETUP}" installer.nsi &&             if [ -f cert.pfx ]; then
+              osslsigncode sign -pkcs12 cert.pfx -pass "${WIN_CERT_PASSWORD}" -n "QuickDrop LAN Setup" -h sha256 -t http://timestamp.digicert.com -in "${SETUP}" -out "${SETUP}.signed" ||                 osslsigncode sign -pkcs12 cert.pfx -pass "${WIN_CERT_PASSWORD}" -n "QuickDrop LAN Setup" -h sha256 -in "${SETUP}" -out "${SETUP}.signed"
+              mv "${SETUP}.signed" "${SETUP}"
+              rm -f cert.pfx
+            fi
           ) 2>&1 | tee "${ERR}"
+          if [ -n "${WIN_CERT_BASE64}" ] && [ -n "${WIN_CERT_PASSWORD}" ]; then
+            echo "sign_status=Signed (Self-Signed)" >> $GITHUB_ENV
+          else
+            echo "sign_status=Unsigned (Optional WIN_CERT_BASE64 not set)" >> $GITHUB_ENV
+          fi
 
       - name: Send Windows Installer Setup & Portable EXE to Telegram
         if: success() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
@@ -64,13 +85,15 @@ jobs:
           VER="${{ steps.meta.outputs.version }}"
           EXE="${{ steps.meta.outputs.exe_name }}"
           SETUP="${{ steps.meta.outputs.setup_name }}"
-          CAP_SETUP="Project: QuickDrop LAN (PC Installer)
+          CAP_SETUP="Project: QuickDrop LAN (PC Pro Installer)
           Version: ${VER}
+          Signing: ${sign_status}
           File: ${SETUP}
           Status: Windows Setup Installer Ready"
           curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAP_SETUP}" -F "document=@${SETUP}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
           CAP_PORT="Project: QuickDrop LAN (PC Portable)
           Version: ${VER}
+          Signing: ${sign_status}
           File: ${EXE}
           Status: Portable Release Ready"
           curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAP_PORT}" -F "document=@${EXE}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"

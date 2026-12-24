@@ -20,6 +20,12 @@ import (
 var AppVersion = "v1.2.0"
 
 func main() {
+	// Native Win32 + WebView2 UI window fast-path (zero browser, zero startup overhead)
+	if len(os.Args) >= 2 && os.Args[1] == "--ui-window" {
+		platform.RunNativeWindowFromArgs(os.Args[2:])
+		return
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("Failed to load config: %v", err)
@@ -52,7 +58,7 @@ func main() {
 
 	// Prevent running duplicate instances of QuickDrop PC
 	if !platform.AcquireSingleInstance() {
-		platform.ShowNotification("QuickDrop LAN", "QuickDrop LAN is already running in the system tray.")
+		_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#send", c.Port), 920, 600)
 		return
 	}
 

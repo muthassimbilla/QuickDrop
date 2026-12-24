@@ -15,7 +15,7 @@ class StorageService {
     'Documents/Text',
     'Documents/Other',
     'Apps',
-    'Update Programs',
+    'Programs',
     'Others',
     'Folders',
   ];
@@ -131,7 +131,7 @@ class StorageService {
       case '.deb':
       case '.rpm':
       case '.appimage':
-        return 'Update Programs';
+        return 'Programs';
       default:
         return 'Others';
     }

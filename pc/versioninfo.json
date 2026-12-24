@@ -1,0 +1,30 @@
+{
+  "FixedFileInfo": {
+    "FileVersion": { "Major": 1, "Minor": 3, "Patch": 0, "Build": 0 },
+    "ProductVersion": { "Major": 1, "Minor": 3, "Patch": 0, "Build": 0 },
+    "FileFlagsMask": "3f",
+    "FileFlags": "00",
+    "FileOS": "040004",
+    "FileType": "01",
+    "FileSubType": "00"
+  },
+  "StringFileInfo": {
+    "Comments": "Ultra-fast local network file, folder & clipboard transfer",
+    "CompanyName": "QuickDrop LAN",
+    "FileDescription": "QuickDrop LAN — Ultra-Fast Local Transfer",
+    "FileVersion": "1.3.0.0",
+    "InternalName": "QuickDrop",
+    "LegalCopyright": "Copyright (c) QuickDrop LAN",
+    "OriginalFilename": "QuickDrop.exe",
+    "ProductName": "QuickDrop LAN",
+    "ProductVersion": "1.3.0.0"
+  },
+  "VarFileInfo": {
+    "Translation": {
+      "LangID": "0409",
+      "CharsetID": "04B0"
+    }
+  },
+  "IconPath": "assets/quickdrop.ico",
+  "ManifestPath": "quickdrop.manifest"
+}

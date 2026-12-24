@@ -719,7 +719,8 @@ func (s *Server) handleLocalQRPage(w http.ResponseWriter, r *http.Request) {
     --bg: #0B0F1A; --surface: #131A2B; --surface-2: #1B253B;
     --border: #23304A; --text: #F8FAFC; --muted: #94A3B8; --accent: #818CF8; --success: #34D399;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; }
+  input, textarea, select, .meta, .tr-name, .clip-text { -webkit-user-select: text; user-select: text; }
   body {
     margin: 0; font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
     background: var(--bg); color: var(--text);
@@ -1674,7 +1675,7 @@ const sendHTML = `<!DOCTYPE html>
             <input id="s_device_name" type="text" style="width:250px;">
           </div>
           <div class="setting-row">
-            <div><strong>Save Folder</strong><div class="setting-sub">Auto-creates Photos, Videos, Documents, Update Programs & Folders</div></div>
+            <div><strong>Save Folder</strong><div class="setting-sub">Auto-creates Photos, Videos, Documents, Programs & Folders</div></div>
             <input id="s_save_dir" type="text" style="width:250px;">
           </div>
           <div class="setting-row">
@@ -1718,7 +1719,7 @@ const sendHTML = `<!DOCTYPE html>
             <label class="switch"><input id="s_floating_bubble" type="checkbox"><span class="slider"></span></label>
           </div>
           <div class="setting-row">
-            <div><strong>Auto-Organize Files by Type</strong><div class="setting-sub">Routes PC installers to Update Programs & media by category</div></div>
+            <div><strong>Auto-Organize Files by Type</strong><div class="setting-sub">Routes PC installers to Programs & media by category</div></div>
             <label class="switch"><input id="s_auto_organize" type="checkbox"><span class="slider"></span></label>
           </div>
           <div class="setting-row">
@@ -1968,8 +1969,8 @@ async function loadState() {
 
     if (!settingsHydrated && appState.settings) {
       const s = appState.settings;
-      document.getElementById('s_device_name').value = s.device_name || '';
-      document.getElementById('s_save_dir').value = s.save_dir || '';
+      if (document.activeElement !== document.getElementById('s_device_name')) document.getElementById('s_device_name').value = s.device_name || '';
+      if (document.activeElement !== document.getElementById('s_save_dir')) document.getElementById('s_save_dir').value = s.save_dir || '';
       document.getElementById('s_duplicate_policy').value = s.duplicate_policy || 'auto_rename';
       document.getElementById('s_global_auto_accept').checked = !!s.global_auto_accept;
       document.getElementById('s_allow_remote_control').checked = !!s.allow_remote_control;
@@ -2149,7 +2150,7 @@ const hash = (window.location.hash || '').replace('#', '');
 if (['send', 'transfers', 'clipboard', 'devices', 'settings'].includes(hash)) switchTab(hash);
 syncTheme();
 loadState();
-setInterval(loadState, 4000);
+setInterval(loadState, 10000);
 </script>
 </body>
 </html>`

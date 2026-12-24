@@ -256,7 +256,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                   const Divider(height: 1, indent: 16, endIndent: 16),
                   SwitchListTile(
                     title: const Text('Auto-Organize Files', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Sort Photos, Videos, Documents & Update Programs'),
+                    subtitle: const Text('Sort Photos, Videos, Documents & Programs'),
                     value: s.autoOrganize,
                     onChanged: (v) {
                       s.autoOrganize = v;

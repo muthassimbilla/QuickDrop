@@ -78,3 +78,5 @@ func CaptureScreenshotPNG() ([]byte, error) {
 func SendMediaKey(action string) error {
 	return fmt.Errorf("remote media control is only supported on Windows")
 }
+
+func RunNativeWindowFromArgs(args []string) {}
