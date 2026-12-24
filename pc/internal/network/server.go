@@ -1505,36 +1505,42 @@ input, textarea, select { user-select: text; font-family: inherit; font-size: 12
 
 /* TOP IDM ICON RIBBON TOOLBAR */
 .ribbon {
-  height: 58px; flex-shrink: 0;
+  height: 54px; flex-shrink: 0; overflow: hidden;
   background: var(--surface); border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; gap: 2px; padding: 0 10px;
+  display: flex; align-items: center; gap: 2px; padding: 0 8px;
 }
 .tool-btn {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 3px; height: 46px; min-width: 64px; padding: 0 9px;
+  gap: 2px; height: 42px; min-width: 52px; padding: 0 6px; flex-shrink: 0;
   border: 1px solid transparent; border-radius: 6px;
   background: transparent; color: var(--text-2); cursor: pointer;
-  font-size: 11px; font-weight: 600; white-space: nowrap;
+  font-size: 10.5px; font-weight: 600; white-space: nowrap;
 }
 .tool-btn:hover { background: var(--row-hover); color: var(--text); border-color: var(--border-soft); }
 .tool-btn:active { background: var(--row-sel); }
 .tool-btn.primary { background: var(--accent); color: var(--btn-fg); border-color: var(--accent); }
 .tool-btn.primary:hover { background: var(--accent-hover); color: var(--btn-fg); }
 .tool-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
-.tool-btn svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-.ribbon-sep { width: 1px; height: 32px; background: var(--border); margin: 0 6px; flex-shrink: 0; }
-.ribbon-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.tool-btn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.ribbon-sep { width: 1px; height: 28px; background: var(--border); margin: 0 3px; flex-shrink: 0; }
+.ribbon-right { margin-left: auto; display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 1; }
 
 .dev-select {
-  height: 32px; max-width: 190px; padding: 0 8px;
+  height: 30px; width: 148px; min-width: 96px; max-width: 175px; flex-shrink: 1; padding: 0 6px;
   border-radius: 6px; border: 1px solid var(--border);
-  background: var(--surface-2); color: var(--text); font-weight: 600; outline: none;
+  background: var(--surface-2); color: var(--text); font-size: 12px; font-weight: 600; outline: none;
 }
 .dev-select:focus { border-color: var(--accent); }
 .search-box {
-  height: 32px; width: 165px; padding: 0 10px;
+  height: 30px; width: 128px; min-width: 78px; flex-shrink: 1; padding: 0 8px;
   border-radius: 6px; border: 1px solid var(--border);
-  background: var(--surface-2); color: var(--text); outline: none;
+  background: var(--surface-2); color: var(--text); font-size: 12px; outline: none;
+}
+@media (max-width: 860px) {
+  .tool-btn { min-width: 44px; padding: 0 4px; font-size: 10px; }
+  .dev-select { width: 118px; }
+  .search-box { width: 92px; }
+  .sidebar { width: 164px !important; }
 }
 .search-box:focus { border-color: var(--accent); }
 .search-box::placeholder { color: var(--muted); }
@@ -1544,7 +1550,7 @@ input, textarea, select { user-select: text; font-family: inherit; font-size: 12
 
 /* LEFT IDM CATEGORY TREE */
 .sidebar {
-  width: 198px; flex-shrink: 0;
+  width: 182px; flex-shrink: 0;
   background: var(--surface); border-right: 1px solid var(--border);
   overflow-y: auto; padding: 8px 6px; display: flex; flex-direction: column; gap: 2px;
 }
@@ -1601,11 +1607,12 @@ table.idm-table td {
   padding: 5px 10px; font-size: 12.5px; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
 }
-.col-name { width: 40%; }
-.col-size { width: 10%; text-align: right !important; font-variant-numeric: tabular-nums; }
-.col-stat { width: 22%; }
-.col-dev  { width: 15%; color: var(--muted); }
-.col-act  { width: 13%; text-align: right !important; }
+.col-name { width: auto; }
+.col-size { width: 82px; text-align: right !important; font-variant-numeric: tabular-nums; overflow: visible !important; text-overflow: clip !important; }
+.col-stat { width: 128px; }
+.col-dev  { width: 108px; color: var(--muted); }
+.col-act  { width: 112px; text-align: right !important; overflow: visible !important; text-overflow: clip !important; }
+.act-wrap { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
 
 .fn-cell { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .type-tag {
@@ -1718,8 +1725,8 @@ table.idm-table td {
 }
 .sb-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .sb-sep { width: 1px; height: 13px; background: var(--border); }
-.sb-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-.sb-link { cursor: pointer; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; max-width: 280px; white-space: nowrap; }
+.sb-right { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+.sb-link { cursor: pointer; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; max-width: 240px; min-width: 60px; flex-shrink: 1; white-space: nowrap; }
 .sb-link:hover { color: var(--accent); text-decoration: underline; }
 
 /* DRAG & DROP OVERLAY */
@@ -2011,7 +2018,7 @@ table.idm-table td {
     <div class="sb-right">
       <span class="sb-link" id="sbDir" onclick="openSaveDir()" title="Click to open Receive Folder">Save to: ...</span>
       <span class="sb-sep"></span>
-      <span>QuickDrop LAN v1.3.5</span>
+      <span>QuickDrop LAN v1.3.6</span>
     </div>
   </div>
 </div>
@@ -2207,7 +2214,7 @@ function renderTransfers() {
       '<td class="col-size">' + fmtBytes(t.total_size) + '</td>' +
       '<td class="col-stat">' + statHtml + '</td>' +
       '<td class="col-dev">' + escapeHtml(t.device_name || 'Device') + '</td>' +
-      '<td class="col-act">' + locBtn + openBtn + '</td></tr>';
+      '<td class="col-act"><div class="act-wrap">' + locBtn + openBtn + '</div></td></tr>';
   }).join('');
 }
 
