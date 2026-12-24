@@ -266,6 +266,8 @@ class TransferService extends ChangeNotifier {
     final bool isFolder = rootFolderPath != null;
     final String rootBaseName = isFolder ? p.basename(rootFolderPath) : '';
 
+    final List<({File file, int size, String name, String relPath})> prepared = [];
+    int batchTotalBytes = 0;
     for (final file in files) {
       if (!await file.exists()) continue;
       final size = await file.length();
@@ -275,18 +277,29 @@ class TransferService extends ChangeNotifier {
         final relative = p.relative(file.path, from: rootFolderPath);
         relPath = p.join(rootBaseName, relative).replaceAll('\\', '/');
       }
+      batchTotalBytes += size;
+      prepared.add((file: file, size: size, name: name, relPath: relPath));
+    }
+    if (prepared.isEmpty) return;
 
-      final transferId = '${store.settings.deviceId}-${file.path.hashCode.abs()}-$size';
+    final batchId = 'batch-${DateTime.now().millisecondsSinceEpoch}-${prepared.length}';
+    final batchCount = prepared.length;
+
+    for (final entry in prepared) {
+      final transferId = '${store.settings.deviceId}-${entry.file.path.hashCode.abs()}-${entry.size}';
       final item = TransferItem(
         id: transferId,
         direction: 'send',
         deviceId: dev.id,
         deviceName: dev.name,
-        filePath: file.path,
-        fileName: name,
-        relPath: relPath,
+        filePath: entry.file.path,
+        fileName: entry.name,
+        relPath: entry.relPath,
         isFolder: isFolder,
-        totalBytes: size,
+        totalBytes: entry.size,
+        batchId: batchId,
+        batchCount: batchCount,
+        batchTotalBytes: batchTotalBytes,
       );
       queue.insert(0, item);
       notifyListeners();
@@ -346,6 +359,9 @@ class TransferService extends ChangeNotifier {
           'is_folder': item.isFolder,
           'total_size': item.totalBytes,
           'expected_hash': expectedHash,
+          'batch_id': item.batchId,
+          'batch_count': item.batchCount,
+          'batch_total_size': item.batchTotalBytes > 0 ? item.batchTotalBytes : item.totalBytes,
         }),
       ).timeout(const Duration(seconds: 65));
 

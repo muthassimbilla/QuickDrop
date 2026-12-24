@@ -56,6 +56,9 @@ class TransferItem {
   final String relPath;
   final bool isFolder;
   final int totalBytes;
+  final String batchId;
+  final int batchCount;
+  final int batchTotalBytes;
   int sentBytes;
   double speedBytesPerSec;
   TransferStatus status;
@@ -72,6 +75,9 @@ class TransferItem {
     this.relPath = '',
     this.isFolder = false,
     required this.totalBytes,
+    this.batchId = '',
+    this.batchCount = 1,
+    this.batchTotalBytes = 0,
     this.sentBytes = 0,
     this.speedBytesPerSec = 0,
     this.status = TransferStatus.queued,

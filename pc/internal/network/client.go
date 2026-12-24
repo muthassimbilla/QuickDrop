@@ -52,6 +52,29 @@ func (s *Server) SendTextToDevice(deviceID, text string) error {
 	return nil
 }
 
+func (s *Server) SendBatchToDevice(deviceID string, paths []string) (int, error) {
+	if len(paths) == 0 {
+		return 0, nil
+	}
+	var totalSize int64
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			totalSize += fi.Size()
+		}
+	}
+	batchID := fmt.Sprintf("pc-batch-%d-%d", time.Now().UnixNano(), len(paths))
+	sent := 0
+	var lastErr error
+	for _, p := range paths {
+		if err := s.sendSingleFileWithBatch(deviceID, p, "", false, batchID, len(paths), totalSize); err != nil {
+			lastErr = err
+		} else {
+			sent++
+		}
+	}
+	return sent, lastErr
+}
+
 func (s *Server) SendPathToDevice(deviceID, localPath string) error {
 	info, err := os.Stat(localPath)
 	if err != nil {
@@ -59,37 +82,47 @@ func (s *Server) SendPathToDevice(deviceID, localPath string) error {
 	}
 
 	if !info.IsDir() {
-		return s.sendSingleFile(deviceID, localPath, "", false)
+		return s.sendSingleFileWithBatch(deviceID, localPath, "", false, "", 1, info.Size())
 	}
 
 	rootName := filepath.Base(localPath)
+	type walkItem struct {
+		path string
+		rel  string
+		size int64
+	}
+	var items []walkItem
+	var totalSize int64
 	var skipped int
-	err = filepath.WalkDir(localPath, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			skipped++
-			return nil
-		}
-		if d.IsDir() {
+	_ = filepath.WalkDir(localPath, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(localPath, path)
 		if err != nil {
-			skipped++
 			return nil
 		}
-		relSlash := filepath.ToSlash(filepath.Join(rootName, rel))
-		if sendErr := s.sendSingleFile(deviceID, path, relSlash, true); sendErr != nil {
-			skipped++
+		var sz int64
+		if fi, err := d.Info(); err == nil {
+			sz = fi.Size()
 		}
+		totalSize += sz
+		items = append(items, walkItem{path: path, rel: filepath.ToSlash(filepath.Join(rootName, rel)), size: sz})
 		return nil
 	})
+	batchID := fmt.Sprintf("pc-folder-%d-%d", time.Now().UnixNano(), len(items))
+	for _, it := range items {
+		if sendErr := s.sendSingleFileWithBatch(deviceID, it.path, it.rel, true, batchID, len(items), totalSize); sendErr != nil {
+			skipped++
+		}
+	}
 	if skipped > 0 {
 		platform.ShowNotification("QuickDrop Transfer", fmt.Sprintf("Folder sent with %d file(s) skipped.", skipped))
 	}
-	return err
+	return nil
 }
 
-func (s *Server) sendSingleFile(deviceID, filePath, relPath string, isFolder bool) error {
+func (s *Server) sendSingleFileWithBatch(deviceID, filePath, relPath string, isFolder bool, batchID string, batchCount int, batchTotalSize int64) error {
 	c := s.cfg.Get()
 	dev, ok := c.TrustedDevices[deviceID]
 	if !ok {
@@ -130,13 +163,22 @@ func (s *Server) sendSingleFile(deviceID, filePath, relPath string, isFolder boo
 	client := &http.Client{Timeout: 65 * time.Second, Transport: transport}
 
 	// 1. Init / Resume handshake
+	if batchCount <= 0 {
+		batchCount = 1
+	}
+	if batchTotalSize <= 0 {
+		batchTotalSize = totalSize
+	}
 	initPayload, _ := json.Marshal(map[string]any{
-		"transfer_id":   transferID,
-		"file_name":     fileName,
-		"rel_path":      relPath,
-		"is_folder":     isFolder,
-		"total_size":    totalSize,
-		"expected_hash": expectedHash,
+		"transfer_id":      transferID,
+		"file_name":        fileName,
+		"rel_path":         relPath,
+		"is_folder":        isFolder,
+		"total_size":       totalSize,
+		"expected_hash":    expectedHash,
+		"batch_id":         batchID,
+		"batch_count":      batchCount,
+		"batch_total_size": batchTotalSize,
 	})
 	initReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/upload/init", bytes.NewReader(initPayload))
 	initReq.Header.Set("Content-Type", "application/json")

@@ -57,6 +57,7 @@ class LocalReceiver {
   Timer? _beaconTimer;
   RawDatagramSocket? _discoveryListener;
   final Map<String, _IncomingSession> _sessions = {};
+  final Map<String, Future<bool>> _batchApprovals = {};
 
   LocalReceiver(this.store, this.transferService);
 
@@ -240,36 +241,55 @@ class LocalReceiver {
         final isFolder = data['is_folder'] == true;
         final totalSize = (data['total_size'] ?? 0) as int;
         final expectedHash = (data['expected_hash'] ?? '').toString();
+        final batchId = (data['batch_id'] ?? '').toString();
+        final batchCount = (data['batch_count'] is int && (data['batch_count'] as int) > 0)
+            ? (data['batch_count'] as int)
+            : 1;
+        final batchTotalSize = (data['batch_total_size'] is int && (data['batch_total_size'] as int) > 0)
+            ? (data['batch_total_size'] as int)
+            : totalSize;
 
         final autoAccept = store.settings.globalAutoAccept && dev.trusted;
         if (!autoAccept) {
-          final completer = Completer<bool>();
-          store.addPendingApproval(PendingIncomingApproval(
-            transferId: transferId,
-            deviceName: dev.name,
-            fileName: fileName,
-            totalBytes: totalSize,
-            decide: (ok) {
-              if (!completer.isCompleted) completer.complete(ok);
-              store.removePendingApproval(transferId);
-            },
-          ));
-          final sizeStr = totalSize >= 1048576
-              ? '${(totalSize / 1048576).toStringAsFixed(1)} MB'
-              : '${(totalSize / 1024).toStringAsFixed(0)} KB';
-          unawaited(NotificationService.showIncomingApproval(
-            transferId: transferId,
-            deviceName: dev.name,
-            fileName: fileName,
-            sizeText: sizeStr,
-          ));
-          final accepted = await completer.future.timeout(
-            const Duration(seconds: 60),
-            onTimeout: () {
-              store.removePendingApproval(transferId);
-              return false;
-            },
-          );
+          final approvalKey = batchId.isNotEmpty ? '${dev.id}:$batchId' : transferId;
+          Future<bool> decisionFuture;
+          if (_batchApprovals.containsKey(approvalKey)) {
+            decisionFuture = _batchApprovals[approvalKey]!;
+          } else {
+            final completer = Completer<bool>();
+            decisionFuture = completer.future.timeout(
+              const Duration(seconds: 60),
+              onTimeout: () {
+                store.removePendingApproval(approvalKey);
+                return false;
+              },
+            );
+            _batchApprovals[approvalKey] = decisionFuture;
+            Timer(const Duration(minutes: 10), () => _batchApprovals.remove(approvalKey));
+
+            final displayFileName = batchCount > 1 ? '$fileName (+${batchCount - 1} more files)' : fileName;
+            final displaySize = batchCount > 1 ? batchTotalSize : totalSize;
+            store.addPendingApproval(PendingIncomingApproval(
+              transferId: approvalKey,
+              deviceName: dev.name,
+              fileName: displayFileName,
+              totalBytes: displaySize,
+              decide: (ok) {
+                if (!completer.isCompleted) completer.complete(ok);
+                store.removePendingApproval(approvalKey);
+              },
+            ));
+            final sizeStr = displaySize >= 1048576
+                ? '${(displaySize / 1048576).toStringAsFixed(1)} MB'
+                : '${(displaySize / 1024).toStringAsFixed(0)} KB';
+            unawaited(NotificationService.showIncomingApproval(
+              transferId: approvalKey,
+              deviceName: dev.name,
+              fileName: displayFileName,
+              sizeText: sizeStr,
+            ));
+          }
+          final accepted = await decisionFuture;
           if (!accepted) {
             _json(req, 403, {'error': 'Transfer declined or timed out on phone.'});
             return;

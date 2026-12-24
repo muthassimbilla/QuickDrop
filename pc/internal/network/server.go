@@ -47,9 +47,15 @@ type PendingApproval struct {
 	DeviceID   string    `json:"device_id"`
 	DeviceName string    `json:"device_name"`
 	FileName   string    `json:"file_name"`
+	FileCount  int       `json:"file_count"`
 	TotalSize  int64     `json:"total_size"`
 	CreatedAt  time.Time `json:"-"`
-	decisionCh chan bool
+}
+
+type batchApprovalState struct {
+	done      chan struct{}
+	accepted  bool
+	createdAt time.Time
 }
 
 type Server struct {
@@ -66,8 +72,9 @@ type Server struct {
 	clipMu      sync.RWMutex
 	clipHistory []ClipboardEntry
 
-	approvalMu sync.Mutex
-	approvals  map[string]*PendingApproval
+	approvalMu     sync.Mutex
+	approvals      map[string]*PendingApproval
+	batchDecisions map[string]*batchApprovalState
 }
 
 var upgrader = websocket.Upgrader{
@@ -80,7 +87,8 @@ func NewServer(cfg *config.Store, resumer *storage.ResumeManager, disc *Discover
 		resumer:   resumer,
 		discovery: disc,
 		wsClients: make(map[*websocket.Conn]bool),
-		approvals: make(map[string]*PendingApproval),
+		approvals:      make(map[string]*PendingApproval),
+		batchDecisions: make(map[string]*batchApprovalState),
 	}
 }
 
@@ -283,34 +291,85 @@ func (s *Server) authorize(r *http.Request) (string, bool, bool) {
 	return devID, ok, autoAccept
 }
 
-func (s *Server) requestManualApproval(transferID, devID, devName, fileName string, totalSize int64) bool {
-	pa := &PendingApproval{
-		TransferID: transferID,
+func (s *Server) requestManualApproval(transferID, batchID, devID, devName, fileName string, totalSize int64, batchCount int, batchTotalSize int64) bool {
+	if batchCount <= 0 {
+		batchCount = 1
+	}
+	key := transferID
+	if batchID != "" {
+		key = devID + ":" + batchID
+	}
+
+	s.approvalMu.Lock()
+	// Clean expired batch decisions (>10m old)
+	now := time.Now()
+	for k, v := range s.batchDecisions {
+		if now.Sub(v.createdAt) > 10*time.Minute {
+			delete(s.batchDecisions, k)
+		}
+	}
+
+	if existing, ok := s.batchDecisions[key]; ok {
+		s.approvalMu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.accepted
+		case <-time.After(65 * time.Second):
+			return false
+		}
+	}
+
+	st := &batchApprovalState{
+		done:      make(chan struct{}),
+		createdAt: now,
+	}
+	s.batchDecisions[key] = st
+
+	displayName := fileName
+	displaySize := totalSize
+	if batchCount > 1 {
+		displayName = fmt.Sprintf("%s (+%d more files)", fileName, batchCount-1)
+		if batchTotalSize > 0 {
+			displaySize = batchTotalSize
+		}
+	}
+
+	alreadyOpen := len(s.approvals) > 0
+	s.approvals[key] = &PendingApproval{
+		TransferID: key,
 		DeviceID:   devID,
 		DeviceName: devName,
-		FileName:   fileName,
-		TotalSize:  totalSize,
-		CreatedAt:  time.Now(),
-		decisionCh: make(chan bool, 1),
+		FileName:   displayName,
+		FileCount:  batchCount,
+		TotalSize:  displaySize,
+		CreatedAt:  now,
 	}
-	s.approvalMu.Lock()
-	s.approvals[transferID] = pa
 	s.approvalMu.Unlock()
 
-	platform.ShowNotification("Incoming Transfer Request",
-		fmt.Sprintf("%s wants to send %s (%s). Click Accept or Decline in the QuickDrop popup.", devName, fileName, formatBytes(totalSize)))
-	_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/approval", s.cfg.Get().Port), 440, 390)
-
-	defer func() {
-		s.approvalMu.Lock()
-		delete(s.approvals, transferID)
-		s.approvalMu.Unlock()
-	}()
+	if batchCount > 1 {
+		platform.ShowNotification("Incoming Transfer Request",
+			fmt.Sprintf("%s wants to send %d files (%s). Click Accept All or Decline in the QuickDrop popup.", devName, batchCount, formatBytes(displaySize)))
+	} else {
+		platform.ShowNotification("Incoming Transfer Request",
+			fmt.Sprintf("%s wants to send %s (%s). Click Accept or Decline in the QuickDrop popup.", devName, fileName, formatBytes(displaySize)))
+	}
+	if !alreadyOpen {
+		_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/approval", s.cfg.Get().Port), 440, 390)
+	}
 
 	select {
-	case accepted := <-pa.decisionCh:
-		return accepted
-	case <-time.After(60 * time.Second):
+	case <-st.done:
+		return st.accepted
+	case <-time.After(65 * time.Second):
+		s.approvalMu.Lock()
+		delete(s.approvals, key)
+		select {
+		case <-st.done:
+		default:
+			st.accepted = false
+			close(st.done)
+		}
+		s.approvalMu.Unlock()
 		return false
 	}
 }
@@ -392,12 +451,15 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		TransferID   string `json:"transfer_id"`
-		FileName     string `json:"file_name"`
-		RelPath      string `json:"rel_path"`
-		IsFolder     bool   `json:"is_folder"`
-		TotalSize    int64  `json:"total_size"`
-		ExpectedHash string `json:"expected_hash"`
+		TransferID     string `json:"transfer_id"`
+		FileName       string `json:"file_name"`
+		RelPath        string `json:"rel_path"`
+		IsFolder       bool   `json:"is_folder"`
+		TotalSize      int64  `json:"total_size"`
+		ExpectedHash   string `json:"expected_hash"`
+		BatchID        string `json:"batch_id"`
+		BatchCount     int    `json:"batch_count"`
+		BatchTotalSize int64  `json:"batch_total_size"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid upload metadata."})
@@ -416,7 +478,7 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 
 	// If Auto-Accept is OFF for this device, ask user via Approve/Decline prompt
 	if !autoAccept {
-		accepted := s.requestManualApproval(req.TransferID, devID, fromName, req.FileName, req.TotalSize)
+		accepted := s.requestManualApproval(req.TransferID, req.BatchID, devID, fromName, req.FileName, req.TotalSize, req.BatchCount, req.BatchTotalSize)
 		if !accepted {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Transfer declined or timed out on PC."})
 			return
@@ -876,15 +938,21 @@ func (s *Server) handleLocalApprovalDecision(w http.ResponseWriter, r *http.Requ
 	}
 	s.approvalMu.Lock()
 	pa, ok := s.approvals[req.TransferID]
-	s.approvalMu.Unlock()
 	if ok {
-		if req.Accept && req.TrustDevice && pa.DeviceID != "" {
-			_ = s.cfg.SetDeviceTrusted(pa.DeviceID, true)
-		}
+		delete(s.approvals, req.TransferID)
+	}
+	st, stOk := s.batchDecisions[req.TransferID]
+	if stOk {
 		select {
-		case pa.decisionCh <- req.Accept:
+		case <-st.done:
 		default:
+			st.accepted = req.Accept
+			close(st.done)
 		}
+	}
+	s.approvalMu.Unlock()
+	if ok && req.Accept && req.TrustDevice && pa.DeviceID != "" {
+		_ = s.cfg.SetDeviceTrusted(pa.DeviceID, true)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -1158,15 +1226,7 @@ func (s *Server) handleLocalSendUploaded(w http.ResponseWriter, r *http.Request)
 
 	go func(devID string, paths []string, dir string) {
 		defer os.RemoveAll(dir)
-		sent := 0
-		var lastErr error
-		for _, p := range paths {
-			if err := s.SendPathToDevice(devID, p); err != nil {
-				lastErr = err
-			} else {
-				sent++
-			}
-		}
+		sent, lastErr := s.SendBatchToDevice(devID, paths)
 		if lastErr != nil && sent == 0 {
 			platform.ShowNotification("QuickDrop Send Failed", lastErr.Error())
 		} else if sent > 0 {
@@ -2144,9 +2204,14 @@ async function loadPending(){
   const res = await fetch('/local/api/state'); const data = await res.json();
   if(!data.approvals||!data.approvals.length){window.close();return;}
   const a=data.approvals[0]; currentId=a.transfer_id;
-  document.getElementById('sender').textContent=a.device_name+' wants to send you a file';
-  document.getElementById('fname').textContent=a.file_name;
-  document.getElementById('fsize').textContent='Size: '+fmtBytes(a.total_size);
+  const cnt = a.file_count || 1;
+  document.getElementById('sender').textContent = cnt > 1
+    ? (a.device_name + ' wants to send you ' + cnt + ' files')
+    : (a.device_name + ' wants to send you a file');
+  document.getElementById('fname').textContent = a.file_name;
+  document.getElementById('fsize').textContent = (cnt > 1 ? 'Total Size: ' : 'Size: ') + fmtBytes(a.total_size);
+  document.querySelector('.btn.accept').textContent = cnt > 1 ? ('Accept All (' + cnt + ')') : 'Accept File';
+  document.querySelector('.btn.decline').textContent = cnt > 1 ? 'Decline All' : 'Decline';
 }
 async function decide(accept){
   if(!currentId)return window.close();
