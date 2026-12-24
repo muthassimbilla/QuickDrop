@@ -42,6 +42,8 @@ type Settings struct {
 	AutoCopyText         bool                     `json:"auto_copy_text"`
 	AutoOpenLinks        bool                     `json:"auto_open_links"`
 	SaveClipboardHistory bool                     `json:"save_clipboard_history"`
+	AutoSyncClipboard    bool                     `json:"auto_sync_clipboard"`
+	OtpMirrorPopup       bool                     `json:"otp_mirror_popup"`
 	AllowRemoteControl   bool                     `json:"allow_remote_control"`
 	AllowScreenshot      bool                     `json:"allow_screenshot"`
 	FloatingBubble       bool                     `json:"floating_bubble"`
@@ -106,6 +108,8 @@ func Load() (*Store, error) {
 		AutoCopyText:         true,
 		AutoOpenLinks:        true,
 		SaveClipboardHistory: true,
+		AutoSyncClipboard:    false,
+		OtpMirrorPopup:       true,
 		AllowRemoteControl:   false,
 		AllowScreenshot:      true,
 		FloatingBubble:       false,

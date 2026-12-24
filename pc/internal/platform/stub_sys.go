@@ -88,3 +88,5 @@ func CloseWarmHubWindow() {}
 func IsBubbleOpen() bool { return false }
 
 func ToggleBubble(port int) bool { return false }
+
+func HideCmdWindow(cmd *exec.Cmd) {}

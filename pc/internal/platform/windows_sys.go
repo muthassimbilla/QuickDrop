@@ -381,3 +381,11 @@ func SendMediaKey(action string) error {
 	procKeybdEvent.Call(vk, 0, keyEventKeyUp, 0)
 	return nil
 }
+
+// HideCmdWindow prevents background helper executables (like cloudflared.exe) from flashing a black CMD console window.
+func HideCmdWindow(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+}

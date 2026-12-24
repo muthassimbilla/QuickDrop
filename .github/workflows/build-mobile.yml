@@ -45,11 +45,11 @@ jobs:
       - name: Compute Version & Filenames
         id: meta
         run: |
-          VER="v1.2.${{ github.run_number }}"
+          VER="v1.4.${{ github.run_number }}"
           APK="QuickDrop-Mobile-${VER}-release.apk"
           ERR="QuickDrop-Mobile-${VER}-error.txt"
           echo "version=$VER" >> $GITHUB_OUTPUT
-          echo "build_name=1.2.${{ github.run_number }}" >> $GITHUB_OUTPUT
+          echo "build_name=1.4.${{ github.run_number }}" >> $GITHUB_OUTPUT
           echo "apk_name=$APK" >> $GITHUB_OUTPUT
           echo "err_file=$ERR" >> $GITHUB_OUTPUT
 
@@ -67,6 +67,7 @@ jobs:
           mkdir -p android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile
           cp android_native/MainActivity.kt android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile/MainActivity.kt
           cp android_native/QuickDropBackgroundService.kt android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile/QuickDropBackgroundService.kt
+          cp android_native/OtpNotificationService.kt android/app/src/main/kotlin/com/quickdrop/quickdrop_mobile/OtpNotificationService.kt
 
           # Enable parallel & cached Gradle execution for ultra-fast builds
           cat >> android/gradle.properties << 'EOF'
@@ -126,7 +127,7 @@ jobs:
           APK="${{ steps.meta.outputs.apk_name }}"
           set -o pipefail
           (
-            flutter pub get &&             flutter build apk --release               --target-platform=android-arm64 --split-debug-info=build/debug-info               --build-name="${{ steps.meta.outputs.build_name }}"               --build-number="${{ github.run_number }}"
+            flutter pub get &&             flutter build apk --release --dart-define=GITHUB_REPO=${{ github.repository }} --dart-define=APP_VERSION=${{ steps.meta.outputs.version }}               --target-platform=android-arm64 --split-debug-info=build/debug-info               --build-name="${{ steps.meta.outputs.build_name }}"               --build-number="${{ github.run_number }}"
           ) 2>&1 | tee "$ERR"
           cp build/app/outputs/flutter-apk/app-release.apk "$APK"
 

@@ -103,4 +103,30 @@ class NativeBridge {
       return false;
     }
   }
+
+  static Future<bool> isOtpAccessGranted() async {
+    try {
+      return await _ch.invokeMethod<bool>('isOtpAccessGranted') ?? false;
+    } catch (_) { return false; }
+  }
+
+  static Future<bool> openOtpAccessSettings() async {
+    try {
+      return await _ch.invokeMethod<bool>('openOtpAccessSettings') ?? false;
+    } catch (_) { return false; }
+  }
+
+  static Future<void> syncOtpConfig({
+    required bool enabled,
+    required String deviceId,
+    required String pcsJson,
+  }) async {
+    try {
+      await _ch.invokeMethod('syncOtpConfig', {
+        'enabled': enabled,
+        'device_id': deviceId,
+        'pcs_json': pcsJson,
+      });
+    } catch (_) {}
+  }
 }

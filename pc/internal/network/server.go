@@ -147,6 +147,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/local/api/quick-send", s.handleLocalQuickSendTrigger)
 	mux.HandleFunc("/local/api/approval", s.handleLocalApprovalDecision)
 	mux.HandleFunc("/local/api/fix-firewall", s.handleLocalFixFirewall)
+	s.registerProRoutes(mux)
 
 	port := s.cfg.Get().Port
 	s.httpSrv = &http.Server{
@@ -395,6 +396,7 @@ func (s *Server) handleReceiveText(w http.ResponseWriter, r *http.Request) {
 	c := s.cfg.Get()
 	copied := false
 	if c.AutoCopyText {
+		MarkSyncedClipboard(req.Text)
 		if err := platform.WriteClipboard(req.Text); err == nil {
 			copied = true
 		}
@@ -568,6 +570,11 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	offset, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 	if id == "" || err != nil || offset < 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid transfer id or byte offset."})
+		return
+	}
+
+	if s.resumer.IsCancelled(id) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Transfer cancelled by receiver."})
 		return
 	}
 
@@ -858,6 +865,8 @@ func (s *Server) handleLocalSaveSettings(w http.ResponseWriter, r *http.Request)
 		AutoCopyText         bool   `json:"auto_copy_text"`
 		AutoOpenLinks        bool   `json:"auto_open_links"`
 		SaveClipboardHistory bool   `json:"save_clipboard_history"`
+		AutoSyncClipboard    bool   `json:"auto_sync_clipboard"`
+		OtpMirrorPopup       bool   `json:"otp_mirror_popup"`
 		AllowRemoteControl   bool   `json:"allow_remote_control"`
 		AllowScreenshot      bool   `json:"allow_screenshot"`
 		FloatingBubble       bool   `json:"floating_bubble"`
@@ -885,6 +894,8 @@ func (s *Server) handleLocalSaveSettings(w http.ResponseWriter, r *http.Request)
 		cfg.AutoCopyText = req.AutoCopyText
 		cfg.AutoOpenLinks = req.AutoOpenLinks
 		cfg.SaveClipboardHistory = req.SaveClipboardHistory
+		cfg.AutoSyncClipboard = req.AutoSyncClipboard
+		cfg.OtpMirrorPopup = req.OtpMirrorPopup
 		cfg.AllowRemoteControl = req.AllowRemoteControl
 		cfg.AllowScreenshot = req.AllowScreenshot
 		cfg.FloatingBubble = req.FloatingBubble
@@ -1801,6 +1812,10 @@ table.idm-table td {
       <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
       <span>Open Dir</span>
     </button>
+    <button class="tool-btn" onclick="clearTransfers()" title="Clear completed transfer history">
+      <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+      <span>Clear</span>
+    </button>
     <button class="tool-btn" id="tb-settings" onclick="switchTab('settings')" title="QuickDrop Settings">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       <span>Settings</span>
@@ -1868,7 +1883,15 @@ table.idm-table td {
         <span>Others</span><span class="tree-cnt" id="c-other">0</span>
       </div>
 
-      <div class="tree-head">Manage</div>
+      <div class="tree-head">Tools</div>
+      <div class="tree-item" data-nav="webshare" onclick="switchTab('webshare');loadWebShare()">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <span>Web Share</span>
+      </div>
+      <div class="tree-item" data-nav="phonefiles" onclick="switchTab('phonefiles');browsePhone('')">
+        <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span>Phone Files</span>
+      </div>
       <div class="tree-item" data-nav="devices" onclick="switchTab('devices')">
         <svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>
         <span>Paired Devices</span><span class="tree-cnt" id="c-devs">0</span>
@@ -1917,6 +1940,38 @@ table.idm-table td {
         </div>
       </div>
 
+      <!-- PANE: WEB SHARE (LOCAL WI-FI + PUBLIC INTERNET TUNNEL) -->
+      <div id="pane-webshare" class="pane">
+        <div class="pane-bar">
+          <span class="pane-title">Web Share Mode (No App Needed — Browser Download &amp; Upload)</span>
+          <div style="display:flex;gap:6px;">
+            <input type="file" id="wsFileInput" multiple style="display:none" onchange="uploadWebShareFiles(this.files)">
+            <button class="btn sec xs" onclick="document.getElementById('wsFileInput').click()">+ Share PC Files</button>
+            <button class="btn xs" id="wsToggleBtn" onclick="toggleWebShare()">Start Web Share</button>
+          </div>
+        </div>
+        <div class="pane-body" id="wsBody">
+          <div class="empty"><strong>Web Share is Off</strong>Click <b>Start Web Share</b> above to generate a temporary QR &amp; browser link for any phone or PC — on Wi-Fi or over the Internet!</div>
+        </div>
+      </div>
+
+      <!-- PANE: WIRELESS PHONE FILE BROWSER -->
+      <div id="pane-phonefiles" class="pane">
+        <div class="pane-bar">
+          <span class="pane-title">Wireless Phone File Browser</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn sec xs" onclick="browsePhone('DCIM/Camera')">Camera</button>
+            <button class="btn sec xs" onclick="browsePhone('Download')">Downloads</button>
+            <button class="btn sec xs" onclick="browsePhone('Pictures')">Pictures</button>
+            <button class="btn sec xs" onclick="browsePhone('Documents')">Documents</button>
+            <button class="btn sec xs" onclick="browsePhone('QuickDrop')">QuickDrop</button>
+          </div>
+        </div>
+        <div class="pane-body" id="pfBody">
+          <div class="empty"><strong>Select a folder above</strong>Browse your paired phone storage wirelessly without any USB cable.</div>
+        </div>
+      </div>
+
       <!-- PANE 2: PAIRED DEVICES -->
       <div id="pane-devices" class="pane">
         <div class="pane-bar">
@@ -1952,6 +2007,7 @@ table.idm-table td {
         <div class="pane-bar">
           <span class="pane-title">QuickDrop LAN Settings</span>
           <div style="display:flex;gap:8px;">
+            <button class="btn sec xs" onclick="checkUpdates()">Check Updates</button>
             <button class="btn sec xs" onclick="fixFirewall()">Fix Firewall</button>
             <button class="btn xs" onclick="saveSettings()">Save Settings</button>
           </div>
@@ -1985,6 +2041,8 @@ table.idm-table td {
               <div class="chk-row"><span>Auto-Copy Received Text &amp; Images</span><input type="checkbox" id="s_auto_copy_text"></div>
               <div class="chk-row"><span>Save Clipboard History (30 Items)</span><input type="checkbox" id="s_save_clipboard_history"></div>
               <div class="chk-row"><span>Auto-Open Links Sent from Phone</span><input type="checkbox" id="s_auto_open_links"></div>
+              <div class="chk-row"><span>Auto Two-Way Clipboard Sync (Live)</span><input type="checkbox" id="s_auto_sync_clipboard"></div>
+              <div class="chk-row"><span>Show Incoming Phone OTP Popup</span><input type="checkbox" id="s_otp_mirror_popup"></div>
             </div>
 
             <div class="set-card">
@@ -2018,7 +2076,7 @@ table.idm-table td {
     <div class="sb-right">
       <span class="sb-link" id="sbDir" onclick="openSaveDir()" title="Click to open Receive Folder">Save to: ...</span>
       <span class="sb-sep"></span>
-      <span>QuickDrop LAN v1.3.6</span>
+      <span>QuickDrop LAN v1.4.0</span>
     </div>
   </div>
 </div>
@@ -2206,7 +2264,7 @@ function renderTransfers() {
     const canOpen = t.status === 'completed' && t.final_path;
     const dbl = canOpen ? ' ondblclick="openFile(decodeURIComponent(\'' + pathEnc + '\'))"' : '';
     const locBtn = (canOpen && !isSend) ? '<button class="btn sec xs" onclick="locateFile(decodeURIComponent(\'' + pathEnc + '\'))">Folder</button> ' : '';
-    const openBtn = canOpen ? '<button class="btn xs" onclick="openFile(decodeURIComponent(\'' + pathEnc + '\'))">Open</button>' : '';
+    const openBtn = canOpen ? '<button class="btn xs" onclick="openFile(decodeURIComponent(\'' + pathEnc + '\'))">Open</button>' : (t.status === 'in_progress' ? '<button class="btn danger xs" onclick="cancelTransfer(\'' + t.id + '\')">Cancel</button>' : '');
     return '<tr' + dbl + '>' +
       '<td class="col-name" title="' + escapeHtml(t.file_name) + '"><div class="fn-cell">' +
         '<span class="type-tag" style="background:' + m.bg + ';color:' + m.fg + ';">' + m.badge + '</span>' +
@@ -2297,6 +2355,8 @@ async function loadState() {
       document.getElementById('s_allow_remote_control').checked = !!s.allow_remote_control;
       document.getElementById('s_allow_screenshot').checked = !!s.allow_screenshot;
       document.getElementById('s_auto_open_links').checked = !!s.auto_open_links;
+      document.getElementById('s_auto_sync_clipboard').checked = !!s.auto_sync_clipboard;
+      document.getElementById('s_otp_mirror_popup').checked = s.otp_mirror_popup !== false;
       document.getElementById('s_auto_copy_text').checked = !!s.auto_copy_text;
       document.getElementById('s_save_clipboard_history').checked = !!s.save_clipboard_history;
       document.getElementById('s_floating_bubble').checked = !!s.floating_bubble;
@@ -2503,6 +2563,8 @@ async function saveSettings() {
     allow_remote_control: document.getElementById('s_allow_remote_control').checked,
     allow_screenshot: document.getElementById('s_allow_screenshot').checked,
     auto_open_links: document.getElementById('s_auto_open_links').checked,
+    auto_sync_clipboard: document.getElementById('s_auto_sync_clipboard').checked,
+    otp_mirror_popup: document.getElementById('s_otp_mirror_popup').checked,
     auto_copy_text: document.getElementById('s_auto_copy_text').checked,
     save_clipboard_history: document.getElementById('s_save_clipboard_history').checked,
     floating_bubble: document.getElementById('s_floating_bubble').checked,
@@ -2541,6 +2603,121 @@ function connectWS() {
       } catch {}
     };
   } catch {}
+}
+
+
+let wsState = { active: false };
+async function loadWebShare() {
+  try {
+    const r = await fetch('/local/api/webshare/status');
+    wsState = await r.json();
+    const btn = document.getElementById('wsToggleBtn');
+    btn.textContent = wsState.active ? 'Stop Web Share' : 'Start Web Share';
+    btn.className = wsState.active ? 'btn danger xs' : 'btn xs';
+    const box = document.getElementById('wsBody');
+    if (!wsState.active) {
+      box.innerHTML = '<div class="empty"><strong>Web Share is Off</strong>Click <b>Start Web Share</b> to share files via any browser (Wi-Fi or Public Internet).</div>';
+      return;
+    }
+    const pubBlock = wsState.public_url
+      ? '<div class="card-row"><div class="dev-top"><div><strong>Public Internet Link (Works Anywhere)</strong><div class="dev-sub">' + escapeHtml(wsState.public_url) + '</div></div>' +
+        '<button class="btn sec xs" onclick="copyClipText(\'' + escapeHtml(wsState.public_url) + '\')">Copy Link</button></div>' +
+        '<img src="/local/api/webshare/qr.png?mode=public&t=' + Date.now() + '" style="width:140px;height:140px;margin-top:8px;border-radius:8px;background:#fff;padding:4px;"></div>'
+      : '<div class="card-row"><div class="dev-top"><div><strong>Outside Network Sharing (Public Internet)</strong><div class="dev-sub">' +
+        (wsState.tunnel_busy ? 'Starting free Cloudflare tunnel (first time downloads helper)...' : (wsState.tunnel_err || 'Create a temporary HTTPS link that works over Mobile Data / anywhere.')) +
+        '</div></div><button class="btn xs" ' + (wsState.tunnel_busy ? 'disabled' : '') + ' onclick="enablePublicTunnel()">' + (wsState.tunnel_busy ? 'Starting...' : 'Enable Public Link') + '</button></div></div>';
+
+    const filesHtml = (wsState.files && wsState.files.length)
+      ? wsState.files.map(f => '<div class="clip-item"><span class="type-tag" style="background:var(--accent-soft);color:var(--accent);">FILE</span><div class="clip-text"><div class="clip-val">' + escapeHtml(f.name) + '</div><div class="clip-meta">' + fmtBytes(f.size) + '</div></div></div>').join('')
+      : '<div style="font-size:12px;color:var(--muted);padding:6px 0;">No PC files added yet. Click "+ Share PC Files" or let visitors upload to your PC.</div>';
+
+    box.innerHTML =
+      '<div class="card-row"><div class="dev-top"><div><strong>Local Wi-Fi Link (Offline, Max Speed)</strong><div class="dev-sub">' + escapeHtml(wsState.local_url) + '</div></div>' +
+      '<button class="btn sec xs" onclick="copyClipText(\'' + escapeHtml(wsState.local_url) + '\')">Copy Link</button></div>' +
+      '<img src="/local/api/webshare/qr.png?mode=local&t=' + Date.now() + '" style="width:140px;height:140px;margin-top:8px;border-radius:8px;background:#fff;padding:4px;"></div>' +
+      pubBlock +
+      '<div class="card-row"><strong>Shared PC Files (' + (wsState.files ? wsState.files.length : 0) + ')</strong><div style="margin-top:6px;">' + filesHtml + '</div></div>';
+
+    if (wsState.tunnel_busy) setTimeout(loadWebShare, 2000);
+  } catch {}
+}
+async function toggleWebShare() {
+  await fetch(wsState.active ? '/local/api/webshare/stop' : '/local/api/webshare/start', { method: 'POST' });
+  loadWebShare();
+}
+async function enablePublicTunnel() {
+  await fetch('/local/api/webshare/tunnel', { method: 'POST' });
+  loadWebShare();
+}
+async function uploadWebShareFiles(files) {
+  if (!files || !files.length) return;
+  const fd = new FormData();
+  Array.from(files).forEach(f => fd.append('files', f));
+  await fetch('/local/api/webshare/add-files', { method: 'POST', body: fd });
+  document.getElementById('wsFileInput').value = '';
+  loadWebShare();
+}
+
+let pfCurPath = '';
+async function browsePhone(subPath) {
+  const devId = getOnlineDeviceId();
+  const box = document.getElementById('pfBody');
+  if (!devId) {
+    box.innerHTML = '<div class="empty"><strong>No Online Phone</strong>Open QuickDrop on your phone on the same Wi-Fi/Hotspot to browse its files.</div>';
+    return;
+  }
+  pfCurPath = subPath || '';
+  box.innerHTML = '<div class="empty">Loading phone folder...</div>';
+  try {
+    const r = await fetch('/local/api/phone/list?device_id=' + encodeURIComponent(devId) + '&path=' + encodeURIComponent(pfCurPath));
+    const d = await r.json();
+    if (!r.ok) { box.innerHTML = '<div class="empty"><strong>Could not browse phone</strong>' + escapeHtml(d.error || 'Error') + '</div>'; return; }
+    const entries = d.entries || [];
+    const upBtn = pfCurPath ? '<button class="btn sec xs" onclick="browsePhone(decodeURIComponent(\'' + encodeURIComponent(d.parent || '') + '\'))">&#8593; Up</button>' : '';
+    let html = '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">' + upBtn + '<span style="font-size:12px;color:var(--muted);">/' + escapeHtml(pfCurPath) + ' (' + entries.length + ' items)</span></div>';
+    if (!entries.length) {
+      html += '<div class="empty">This folder is empty.</div>';
+    } else {
+      html += entries.map(e => {
+        const pEnc = encodeURIComponent(e.path);
+        const nEnc = encodeURIComponent(e.name);
+        if (e.is_dir) {
+          return '<div class="clip-item" style="cursor:pointer;" onclick="browsePhone(decodeURIComponent(\'' + pEnc + '\'))"><span class="type-tag" style="background:rgba(245,158,11,0.16);color:#D97706;">DIR</span><div class="clip-text"><div class="clip-val">' + escapeHtml(e.name) + '</div></div><span style="font-size:11px;color:var(--muted);">Open &#8250;</span></div>';
+        }
+        return '<div class="clip-item"><span class="type-tag" style="background:var(--accent-soft);color:var(--accent);">FILE</span><div class="clip-text"><div class="clip-val">' + escapeHtml(e.name) + '</div><div class="clip-meta">' + fmtBytes(e.size) + '</div></div><button class="btn xs" onclick="pullPhoneFile(decodeURIComponent(\'' + pEnc + '\'), decodeURIComponent(\'' + nEnc + '\'))">Download</button></div>';
+      }).join('');
+    }
+    box.innerHTML = html;
+  } catch {
+    box.innerHTML = '<div class="empty">Could not reach phone storage.</div>';
+  }
+}
+async function pullPhoneFile(path, name) {
+  const devId = getOnlineDeviceId();
+  if (!devId) return;
+  const r = await fetch('/local/api/phone/pull', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ device_id: devId, path, name }) });
+  if (r.ok) { loadState(); showPopup('Downloaded', name + ' saved to your PC QuickDrop folder!'); }
+  else { const e = await r.json().catch(()=>({})); showPopup('Download Failed', e.error || 'Could not download file.'); }
+}
+
+async function clearTransfers() {
+  await fetch('/local/api/transfers/clear', { method: 'POST' });
+  loadState();
+}
+async function cancelTransfer(id) {
+  await fetch('/local/api/transfers/cancel', { method: 'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id }) });
+  loadState();
+}
+async function checkUpdates() {
+  const r = await fetch('/local/api/check-update');
+  const d = await r.json().catch(()=>({}));
+  if (!r.ok) return showPopup('Update Check Failed', d.error || 'Could not contact GitHub.');
+  if (d.update_available && d.release_url) {
+    const ok = await showPopup('Update Available (' + d.latest_version + ')', d.message + '. Open GitHub to download?', { confirm: true, confirmLabel: 'Download' });
+    if (ok) fetch('/local/api/open-url', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: d.release_url }) });
+  } else {
+    showPopup('Up to Date', d.message || ('You are running ' + (d.current_version || 'the latest version') + '.'));
+  }
 }
 
 connectWS();

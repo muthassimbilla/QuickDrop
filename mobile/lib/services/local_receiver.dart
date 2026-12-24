@@ -58,6 +58,15 @@ class LocalReceiver {
   RawDatagramSocket? _discoveryListener;
   final Map<String, _IncomingSession> _sessions = {};
   final Map<String, Future<bool>> _batchApprovals = {};
+  static String lastSyncedClipboard = '';
+  static DateTime lastSyncedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  static void markSyncedClipboard(String text) {
+    lastSyncedClipboard = text.trim();
+    lastSyncedAt = DateTime.now();
+  }
+  static bool isRecentSyncEcho(String text) {
+    return text.trim() == lastSyncedClipboard && DateTime.now().difference(lastSyncedAt).inSeconds < 12;
+  }
 
   LocalReceiver(this.store, this.transferService);
 
@@ -148,6 +157,80 @@ class LocalReceiver {
         return;
       }
 
+
+      if (path == '/api/files/list' && req.method == 'GET') {
+        final dev = _authorize(req);
+        if (dev == null) {
+          _json(req, 401, {'error': 'Device not paired.'});
+          return;
+        }
+        const rootDir = '/storage/emulated/0';
+        var rel = (req.uri.queryParameters['path'] ?? '').replaceAll('\\', '/').trim();
+        while (rel.startsWith('/')) { rel = rel.substring(1); }
+        if (rel.contains('..')) {
+          _json(req, 400, {'error': 'Invalid path.'});
+          return;
+        }
+        final targetPath = rel.isEmpty ? rootDir : '$rootDir/$rel';
+        final dir = Directory(targetPath);
+        if (!await dir.exists()) {
+          _json(req, 404, {'error': 'Folder not found: /$rel'});
+          return;
+        }
+        final entries = <Map<String, dynamic>>[];
+        try {
+          await for (final entity in dir.list(followLinks: false)) {
+            final name = entity.path.split('/').last;
+            if (name.startsWith('.')) continue;
+            final isDir = entity is Directory;
+            int sz = 0;
+            if (!isDir && entity is File) {
+              try { sz = await entity.length(); } catch (_) {}
+            }
+            final childRel = rel.isEmpty ? name : '$rel/$name';
+            entries.add({'name': name, 'path': childRel, 'is_dir': isDir, 'size': sz});
+          }
+        } catch (e) {
+          _json(req, 403, {'error': 'Storage permission required on phone.'});
+          return;
+        }
+        entries.sort((a, b) {
+          final ad = a['is_dir'] == true ? 0 : 1;
+          final bd = b['is_dir'] == true ? 0 : 1;
+          if (ad != bd) return ad.compareTo(bd);
+          return (a['name'] as String).toLowerCase().compareTo((b['name'] as String).toLowerCase());
+        });
+        final parent = rel.contains('/') ? rel.substring(0, rel.lastIndexOf('/')) : '';
+        _json(req, 200, {'path': rel, 'parent': parent, 'entries': entries.take(250).toList()});
+        return;
+      }
+
+      if (path == '/api/files/download' && req.method == 'GET') {
+        final dev = _authorize(req);
+        if (dev == null) {
+          _json(req, 401, {'error': 'Device not paired.'});
+          return;
+        }
+        const rootDir = '/storage/emulated/0';
+        var rel = (req.uri.queryParameters['path'] ?? '').replaceAll('\\', '/').trim();
+        while (rel.startsWith('/')) { rel = rel.substring(1); }
+        if (rel.isEmpty || rel.contains('..')) {
+          _json(req, 400, {'error': 'Invalid file path.'});
+          return;
+        }
+        final file = File('$rootDir/$rel');
+        if (!await file.exists()) {
+          _json(req, 404, {'error': 'File not found.'});
+          return;
+        }
+        req.response.statusCode = 200;
+        req.response.headers.contentType = ContentType.binary;
+        req.response.headers.contentLength = await file.length();
+        await req.response.addStream(file.openRead());
+        await req.response.close();
+        return;
+      }
+
       if (path == '/api/clipboard-image' && req.method == 'POST') {
         final dev = _authorize(req);
         if (dev == null) {
@@ -199,7 +282,8 @@ class LocalReceiver {
         final text = (data['text'] ?? '').toString();
         bool copied = false;
         if (text.isNotEmpty && store.settings.autoCopyText) {
-          await Clipboard.setData(ClipboardData(text: text));
+          LocalReceiver.markSyncedClipboard(text);
+        await Clipboard.setData(ClipboardData(text: text));
           copied = true;
         }
         final trimmedUrl = text.trim();

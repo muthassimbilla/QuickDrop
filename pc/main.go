@@ -17,7 +17,8 @@ import (
 )
 
 // AppVersion is injected during GitHub Actions build via -ldflags.
-var AppVersion = "v1.2.0"
+var AppVersion = "v1.4.1"
+var AppRepo = ""
 
 func main() {
 	// Native Win32 + WebView2 UI window fast-path (zero browser, zero startup overhead)
@@ -82,10 +83,13 @@ func main() {
 	disc := network.NewDiscoveryService(c.DeviceID, c.DeviceName, c.Port, c.DiscoveryPort)
 	disc.Start()
 
+	network.SetBuildMeta(AppVersion, AppRepo)
 	srv := network.NewServer(cfg, resumer, disc)
 	if err := srv.Start(); err != nil {
 		log.Fatalf("Failed to start transfer server: %v", err)
 	}
+
+	srv.StartClipboardWatcher()
 
 	// Pre-warm native Hub window silently in background for 0ms instant open
 	go func() {
@@ -97,6 +101,7 @@ func main() {
 		platform.CloseWarmHubWindow()
 		platform.SetKeepAwake(false)
 		disc.Stop()
+		srv.StopWebShare()
 		srv.Stop()
 	})
 

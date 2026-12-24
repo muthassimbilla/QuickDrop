@@ -32,8 +32,8 @@ jobs:
         id: meta
         run: |
           RUN="${{ github.run_number }}"
-          VER="v1.3.${RUN}"
-          NUMVER="1.3.${RUN}.0"
+          VER="v1.4.${RUN}"
+          NUMVER="1.4.${RUN}.0"
           EXE="QuickDrop-PC-Portable-${VER}.exe"
           SETUP="QuickDrop-PC-Setup-${VER}.exe"
           ERR="QuickDrop-PC-${VER}-error.txt"
@@ -60,7 +60,7 @@ jobs:
           SIGNED="Unsigned"
           set -o pipefail
           (
-            GOOS=linux GOARCH=amd64 go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest               -64 -icon=assets/quickdrop.ico -manifest=quickdrop.manifest               -file-version="${NUMVER}" -product-version="${NUMVER}"               -o resource_windows_amd64.syso &&             go mod tidy &&             go build -trimpath -ldflags="-H windowsgui -s -w -X main.AppVersion=${VER}" -o "${EXE}" . &&             sudo apt-get update -qq && sudo apt-get install -y -qq nsis osslsigncode &&             if [ -n "${WIN_CERT_BASE64}" ] && [ -n "${WIN_CERT_PASSWORD}" ]; then
+            GOOS=linux GOARCH=amd64 go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest               -64 -icon=assets/quickdrop.ico -manifest=quickdrop.manifest               -file-version="${NUMVER}" -product-version="${NUMVER}"               -o resource_windows_amd64.syso &&             go mod tidy &&             go build -trimpath -ldflags="-H windowsgui -s -w -X main.AppVersion=${VER} -X main.AppRepo=${{ github.repository }}" -o "${EXE}" . &&             sudo apt-get update -qq && sudo apt-get install -y -qq nsis osslsigncode &&             if [ -n "${WIN_CERT_BASE64}" ] && [ -n "${WIN_CERT_PASSWORD}" ]; then
               echo "${WIN_CERT_BASE64}" | base64 -d > cert.pfx
               osslsigncode sign -pkcs12 cert.pfx -pass "${WIN_CERT_PASSWORD}" -n "QuickDrop LAN" -h sha256 -t http://timestamp.digicert.com -in "${EXE}" -out "${EXE}.signed" ||                 osslsigncode sign -pkcs12 cert.pfx -pass "${WIN_CERT_PASSWORD}" -n "QuickDrop LAN" -h sha256 -in "${EXE}" -out "${EXE}.signed"
               mv "${EXE}.signed" "${EXE}"

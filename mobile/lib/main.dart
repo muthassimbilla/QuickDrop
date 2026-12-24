@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -48,6 +49,50 @@ class _QuickDropRootState extends State<QuickDropRoot> {
       unawaited(NativeBridge.startBackgroundService());
     }
     unawaited(_transferService.refreshOnlineStatuses());
+    _store.addListener(_syncOtpNative);
+    _syncOtpNative();
+    _startClipboardSyncWatcher();
+  }
+
+  Timer? _clipSyncTimer;
+  String _lastClipSeen = '';
+
+  @override
+  void dispose() {
+    _clipSyncTimer?.cancel();
+    _store.removeListener(_syncOtpNative);
+    super.dispose();
+  }
+
+  void _syncOtpNative() {
+    final pcs = _store.devices
+        .where((d) => d.deviceType == 'pc')
+        .map((d) => {'ip': d.ip, 'port': d.port, 'token': d.authToken})
+        .toList();
+    unawaited(NativeBridge.syncOtpConfig(
+      enabled: _store.settings.otpMirrorEnabled,
+      deviceId: _store.settings.deviceId,
+      pcsJson: jsonEncode(pcs),
+    ));
+  }
+
+  void _startClipboardSyncWatcher() {
+    _clipSyncTimer?.cancel();
+    _clipSyncTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) async {
+      if (!_store.settings.autoSyncClipboard) return;
+      try {
+        final data = await Clipboard.getData(Clipboard.kTextPlain);
+        final txt = data?.text?.trim() ?? '';
+        if (txt.isEmpty || txt == _lastClipSeen || txt.length > 65536) return;
+        _lastClipSeen = txt;
+        if (LocalReceiver.isRecentSyncEcho(txt)) return;
+        for (final dev in _store.devices) {
+          if (dev.isOnline) {
+            unawaited(_transferService.sendText(dev, txt).catchError((_) => false));
+          }
+        }
+      } catch (_) {}
+    });
   }
 
   ThemeMode _resolveThemeMode(String mode) {
@@ -187,52 +232,69 @@ class _MainShellState extends State<MainShell> {
 
   Future<void> _handleSharedPayload(SharedPayload payload) async {
     if (!mounted || payload.isEmpty) return;
+    await widget.transferService.refreshOnlineStatuses();
+    if (!mounted) return;
     final devices = widget.store.devices;
     if (devices.isEmpty) {
       await AppDialog.warning(
         context,
         title: 'No Paired Device',
-        message: 'Pair your PC first via Scan QR before sharing files from File Manager.',
+        message: 'Pair your PC first via Scan QR before sharing files or links.',
+      );
+      return;
+    }
+    final onlineDevs = devices.where((d) => d.isOnline).toList();
+    if (onlineDevs.isEmpty) {
+      await AppDialog.warning(
+        context,
+        title: 'No PC Online',
+        message: 'Open QuickDrop on your PC on the same Wi-Fi/Hotspot and share again.',
       );
       return;
     }
 
-    final chosen = await showDialog<SavedDevice>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        icon: Icon(Icons.share_rounded, size: 34, color: Theme.of(ctx).colorScheme.primary),
-        title: Text(
-          payload.files.isNotEmpty
-              ? 'Send ${payload.files.length} Shared File(s)'
-              : 'Send Shared Text',
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('Select a paired PC to send immediately:', style: TextStyle(fontSize: 13)),
-              const SizedBox(height: 12),
-              ...devices.map((d) => ListTile(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    leading: const Icon(Icons.computer_rounded),
-                    title: Text(d.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text(d.ip),
-                    trailing: const Icon(Icons.send_rounded),
-                    onTap: () => Navigator.pop(ctx, d),
-                  )),
-            ],
+    // Smart instant send when exactly 1 PC is online (zero extra tap!)
+    SavedDevice? chosen;
+    if (onlineDevs.length == 1) {
+      chosen = onlineDevs.first;
+    } else {
+      chosen = await showDialog<SavedDevice>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          icon: Icon(Icons.share_rounded, size: 32, color: Theme.of(ctx).colorScheme.primary),
+          title: Text(
+            payload.files.isNotEmpty
+                ? 'Send ${payload.files.length} Shared File(s)'
+                : 'Send Shared Text / Link',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontWeight: FontWeight.w700),
           ),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Select an online PC to send immediately:', style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 10),
+                ...onlineDevs.map((d) => ListTile(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      leading: const Icon(Icons.computer_rounded),
+                      title: Text(d.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text('${d.ip} • Online'),
+                      trailing: const Icon(Icons.send_rounded),
+                      onTap: () => Navigator.pop(ctx, d),
+                    )),
+              ],
+            ),
+          ),
+          actions: [
+            OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ],
         ),
-        actions: [
-          OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-        ],
-      ),
-    );
+      );
+    }
 
     if (chosen == null || !mounted) return;
     if (payload.files.isNotEmpty) {
@@ -281,7 +343,7 @@ class _MainShellState extends State<MainShell> {
       ),
       KeyedSubtree(
         key: const ValueKey(2),
-        child: SettingsScreen(store: widget.store),
+        child: SettingsScreen(store: widget.store, transferService: widget.transferService),
       ),
     ];
 

@@ -385,7 +385,9 @@ class TransferService extends ChangeNotifier {
 
       while (offset < item.totalBytes) {
         if (item.cancelRequested) {
-          item.status = TransferStatus.paused;
+          if (item.status != TransferStatus.failed) {
+            item.status = TransferStatus.paused;
+          }
           item.speedBytesPerSec = 0;
           await NotificationService.cancel(notifId);
           notifyListeners();
@@ -487,5 +489,54 @@ class TransferService extends ChangeNotifier {
       if (m is Map && m['error'] != null) return m['error'].toString();
     } catch (_) {}
     return fallback;
+  }
+
+  void cancelTransfer(TransferItem item) {
+    item.cancelRequested = true;
+    item.status = TransferStatus.failed;
+    item.errorMessage = 'Cancelled by user.';
+    item.speedBytesPerSec = 0;
+    notifyListeners();
+  }
+
+  void clearHistory() {
+    queue.removeWhere((t) => t.status != TransferStatus.inProgress && t.status != TransferStatus.queued);
+    notifyListeners();
+  }
+
+  Future<Map<String, dynamic>> checkGitHubUpdate() async {
+    const repo = String.fromEnvironment('GITHUB_REPO', defaultValue: '');
+    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.1');
+    if (repo.isEmpty) {
+      return {
+        'current': currentVer,
+        'update_available': false,
+        'message': 'You are running $currentVer. GitHub repository link is injected automatically on GitHub Actions builds.',
+      };
+    }
+    final res = await http.get(
+      Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
+      headers: {'User-Agent': 'QuickDrop-LAN-Mobile'},
+    ).timeout(const Duration(seconds: 8));
+    if (res.statusCode == 404) {
+      return {
+        'current': currentVer,
+        'latest': currentVer,
+        'update_available': false,
+        'url': 'https://github.com/$repo/actions',
+        'message': 'No GitHub Release published yet. Current version: $currentVer.',
+      };
+    }
+    final data = jsonDecode(res.body);
+    final latest = (data['tag_name'] ?? '').toString().trim();
+    final url = (data['html_url'] ?? '').toString();
+    final avail = latest.isNotEmpty && latest != currentVer;
+    return {
+      'current': currentVer,
+      'latest': latest,
+      'update_available': avail,
+      'url': url,
+      'message': 'Current: $currentVer • Latest: $latest',
+    };
   }
 }

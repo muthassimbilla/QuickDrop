@@ -224,12 +224,15 @@ class _TransfersScreenState extends State<TransfersScreen> {
 
         return Column(
           children: [
-            // Compact Search Bar (mirrors PC IDM search)
+            // Compact Search Bar + Clear History (mirrors PC IDM)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-              child: SizedBox(
-                height: 38,
-                child: TextField(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 38,
+                      child: TextField(
                   controller: _searchCtrl,
                   onChanged: (v) => setState(() => _query = v.trim()),
                   style: const TextStyle(fontSize: 13),
@@ -259,6 +262,23 @@ class _TransfersScreenState extends State<TransfersScreen> {
                     ),
                   ),
                 ),
+              ),
+                  ),
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    height: 38,
+                    child: OutlinedButton(
+                      onPressed: all.any((t) => t.status != TransferStatus.inProgress)
+                          ? () => widget.transferService.clearHistory()
+                          : null,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      child: const Icon(Icons.delete_sweep_rounded, size: 19),
+                    ),
+                  ),
+                ],
               ),
             ),
 
@@ -463,6 +483,13 @@ class _TransfersScreenState extends State<TransfersScreen> {
                                               visualDensity: VisualDensity.compact,
                                               icon: Icon(Icons.play_arrow_rounded, size: 19, color: cs.primary),
                                               onPressed: () => widget.transferService.resumeTransfer(t),
+                                            ),
+                                          if (isProg || t.status == TransferStatus.paused || t.status == TransferStatus.queued)
+                                            IconButton(
+                                              tooltip: 'Cancel',
+                                              visualDensity: VisualDensity.compact,
+                                              icon: const Icon(Icons.close_rounded, size: 18, color: Colors.redAccent),
+                                              onPressed: () => widget.transferService.cancelTransfer(t),
                                             ),
                                         ],
                                       ],

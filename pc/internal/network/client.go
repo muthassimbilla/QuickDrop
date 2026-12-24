@@ -248,6 +248,9 @@ func (s *Server) sendSingleFileWithBatch(deviceID, filePath, relPath string, isF
 	var sessionSent int64
 
 	for offset < totalSize {
+		if s.resumer.IsCancelled(transferID) {
+			return fmt.Errorf("transfer cancelled by user")
+		}
 		n, readErr := f.Read(buf)
 		if n > 0 {
 			chunkURL := fmt.Sprintf("%s/api/upload/chunk?id=%s&offset=%d", baseURL, url.QueryEscape(transferID), offset)

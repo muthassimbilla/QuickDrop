@@ -278,3 +278,57 @@ func ComputeFileSHA256(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
+
+// ClearHistory removes completed, failed, and cancelled transfer records while keeping active transfers intact.
+func (rm *ResumeManager) ClearHistory() int {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	removed := 0
+	for id, rec := range rm.records {
+		if rec.Status != "in_progress" {
+			delete(rm.records, id)
+			removed++
+		}
+	}
+	if removed > 0 {
+		_ = rm.persistLocked()
+	}
+	return removed
+}
+
+// IsCancelled reports whether a transfer has been cancelled by the user.
+func (rm *ResumeManager) IsCancelled(id string) bool {
+	rm.mu.RLock()
+	defer rm.mu.RUnlock()
+	rec, ok := rm.records[id]
+	return ok && rec.Status == "cancelled"
+}
+
+// Cancel marks a transfer as cancelled and removes any incomplete .qdrop.part file.
+func (rm *ResumeManager) Cancel(id string) bool {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	rec, ok := rm.records[id]
+	if !ok {
+		return false
+	}
+	rec.Status = "cancelled"
+	rec.ErrorMessage = "Cancelled by user."
+	rec.UpdatedAt = time.Now().Format(time.RFC3339)
+	if rec.PartPath != "" {
+		_ = os.Remove(rec.PartPath)
+	}
+	_ = rm.persistLocked()
+	return true
+}
+
+// RecordCompletedReceive records a directly saved file (e.g. Web Share upload or Phone File pull) as completed.
+func (rm *ResumeManager) RecordCompletedReceive(rec TransferState) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	rec.Direction = "receive"
+	rec.Status = "completed"
+	rec.UpdatedAt = time.Now().Format(time.RFC3339)
+	rm.records[rec.ID] = &rec
+	_ = rm.persistLocked()
+}

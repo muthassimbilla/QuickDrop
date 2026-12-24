@@ -3,11 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../services/device_store.dart';
 import '../services/native_bridge.dart';
+import '../services/transfer_service.dart';
 import '../widgets/app_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
   final DeviceStore store;
-  const SettingsScreen({super.key, required this.store});
+  final TransferService transferService;
+  const SettingsScreen({super.key, required this.store, required this.transferService});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -15,6 +17,7 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObserver {
   bool _batteryExempt = true;
+  bool _otpAccessGranted = false;
 
   @override
   void initState() {
@@ -39,8 +42,9 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   Future<void> _checkBatteryStatus() async {
     if (!Platform.isAndroid) return;
     final granted = await Permission.ignoreBatteryOptimizations.isGranted;
+    final otpOk = await NativeBridge.isOtpAccessGranted();
     if (mounted) {
-      setState(() => _batteryExempt = granted);
+      setState(() { _batteryExempt = granted; _otpAccessGranted = otpOk; });
     }
   }
 
@@ -197,6 +201,75 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       s.globalAutoAccept = v;
                       widget.store.saveSettings();
                     },
+                  ),
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    title: const Text('Auto Two-Way Clipboard Sync', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text('Automatically sync copied text with online PCs'),
+                    value: s.autoSyncClipboard,
+                    onChanged: (v) {
+                      s.autoSyncClipboard = v;
+                      widget.store.saveSettings();
+                    },
+                  ),
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    title: const Text('Mirror Phone OTPs to PC', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(_otpAccessGranted
+                        ? 'Sends ONLY verification OTP codes to your PC popup'
+                        : 'Requires Notification Access permission for OTP detection'),
+                    value: s.otpMirrorEnabled,
+                    onChanged: (v) async {
+                      if (v && !_otpAccessGranted) {
+                        final open = await AppDialog.confirm(
+                          context,
+                          title: 'Enable OTP Access',
+                          message: 'Allow QuickDrop OTP Mirror in Android Notification Access so ONLY verification OTP codes can be sent to your PC.',
+                          confirmLabel: 'Open Settings',
+                        );
+                        if (open) {
+                          await NativeBridge.openOtpAccessSettings();
+                        }
+                      }
+                      s.otpMirrorEnabled = v;
+                      widget.store.saveSettings();
+                    },
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: Icon(Icons.system_update_rounded, color: cs.primary),
+                    title: const Text('Check for Updates (GitHub)', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text('Check latest QuickDrop LAN release'),
+                    trailing: FilledButton.tonal(
+                      onPressed: () async {
+                        try {
+                          final info = await widget.transferService.checkGitHubUpdate();
+                          if (!context.mounted) return;
+                          final avail = info['update_available'] == true;
+                          final url = (info['url'] ?? '').toString();
+                          if (avail && url.isNotEmpty) {
+                            final go = await AppDialog.confirm(
+                              context,
+                              title: 'Update Available (${info['latest']})',
+                              message: '${info['message']}. Open GitHub to download?',
+                              confirmLabel: 'Download',
+                            );
+                            if (go) await NativeBridge.openUrl(url);
+                          } else {
+                            await AppDialog.success(
+                              context,
+                              title: 'Up to Date',
+                              message: (info['message'] ?? 'You are running the latest version.').toString(),
+                            );
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            await AppDialog.error(context, title: 'Update Check Failed', message: e.toString());
+                          }
+                        }
+                      },
+                      child: const Text('Check'),
+                    ),
                   ),
                   const Divider(height: 1, indent: 16, endIndent: 16),
                   SwitchListTile(

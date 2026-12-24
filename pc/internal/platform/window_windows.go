@@ -89,6 +89,8 @@ func windowMetaForURL(url string) (title string, fixed bool, topmost bool, keepa
 		return "Incoming Transfer — QuickDrop LAN", true, true, false
 	case strings.Contains(url, "/local/bubble"):
 		return "QuickDrop Drop Bubble", true, true, false
+	case strings.Contains(url, "/local/otp"):
+		return "QuickDrop OTP", true, true, false
 	default:
 		return "QuickDrop LAN", false, false, true
 	}
@@ -172,6 +174,7 @@ func CloseWarmHubWindow() {
 		"Pair Device — QuickDrop LAN",
 		"Incoming Transfer — QuickDrop LAN",
 		"QuickDrop Drop Bubble",
+		"QuickDrop OTP",
 	} {
 		if hwnd := findWindowByTitle(title); hwnd != 0 {
 			procPostMessageW.Call(hwnd, wmAppForceClose, 0, 0)

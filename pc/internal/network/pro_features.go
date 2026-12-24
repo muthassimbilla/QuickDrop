@@ -1,0 +1,868 @@
+package network
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	qrcode "github.com/skip2/go-qrcode"
+
+	"quickdrop-pc/internal/platform"
+	"quickdrop-pc/internal/storage"
+)
+
+var (
+	buildVersion = "v1.4.1"
+	buildRepo    = ""
+)
+
+func SetBuildMeta(ver, repo string) {
+	if ver != "" {
+		buildVersion = ver
+	}
+	if repo != "" {
+		buildRepo = repo
+	}
+}
+
+type WebShareFile struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+type OtpEntry struct {
+	Code       string `json:"code"`
+	Sender     string `json:"sender"`
+	Preview    string `json:"preview"`
+	DeviceName string `json:"device_name"`
+	ReceivedAt string `json:"received_at"`
+}
+
+type proState struct {
+	mu            sync.RWMutex
+	wsActive      bool
+	wsToken       string
+	wsFiles       []WebShareFile
+	wsPublicURL   string
+	wsTunnelBusy  bool
+	wsTunnelErr   string
+	wsTunnelCmd   *exec.Cmd
+	lastSyncClip  string
+	lastSyncAt    time.Time
+	latestOtp     *OtpEntry
+}
+
+var pro = &proState{}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
+
+func (s *Server) registerProRoutes(mux *http.ServeMux) {
+	// Transfer Queue Control
+	mux.HandleFunc("/local/api/transfers/clear", s.handleLocalClearTransfers)
+	mux.HandleFunc("/local/api/transfers/cancel", s.handleLocalCancelTransfer)
+
+	// Web Share Mode (LAN + Optional Public Internet Tunnel)
+	mux.HandleFunc("/local/api/webshare/status", s.handleLocalWebShareStatus)
+	mux.HandleFunc("/local/api/webshare/start", s.handleLocalWebShareStart)
+	mux.HandleFunc("/local/api/webshare/stop", s.handleLocalWebShareStop)
+	mux.HandleFunc("/local/api/webshare/add-files", s.handleLocalWebShareAddFiles)
+	mux.HandleFunc("/local/api/webshare/tunnel", s.handleLocalWebShareTunnel)
+	mux.HandleFunc("/local/api/webshare/qr.png", s.handleLocalWebShareQR)
+	mux.HandleFunc("/share/", s.handlePublicWebShare)
+
+	// Wireless Phone File Browser
+	mux.HandleFunc("/local/api/phone/list", s.handleLocalPhoneList)
+	mux.HandleFunc("/local/api/phone/pull", s.handleLocalPhonePull)
+
+	// Phone OTP-Only Mirror
+	mux.HandleFunc("/api/otp", s.handleReceiveOTP)
+	mux.HandleFunc("/local/otp", s.handleLocalOTPPage)
+	mux.HandleFunc("/local/api/otp/latest", s.handleLocalOTPLatest)
+
+	// GitHub Auto-Update Checker
+	mux.HandleFunc("/local/api/check-update", s.handleLocalCheckUpdate)
+	mux.HandleFunc("/local/api/open-url", s.handleLocalOpenURL)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Transfer Queue Control (Cancel & Clear History)
+// ---------------------------------------------------------------------------
+func (s *Server) handleLocalClearTransfers(w http.ResponseWriter, r *http.Request) {
+	removed := s.resumer.ClearHistory()
+	writeJSON(w, http.StatusOK, map[string]any{"status": "cleared", "removed": removed})
+}
+
+func (s *Server) handleLocalCancelTransfer(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Transfer ID is required."})
+		return
+	}
+	ok := s.resumer.Cancel(req.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "cancelled", "ok": ok})
+}
+
+// ---------------------------------------------------------------------------
+// 2. Auto Two-Way Clipboard Sync (Loop-Safe)
+// ---------------------------------------------------------------------------
+func MarkSyncedClipboard(text string) {
+	pro.mu.Lock()
+	pro.lastSyncClip = strings.TrimSpace(text)
+	pro.lastSyncAt = time.Now()
+	pro.mu.Unlock()
+}
+
+func (s *Server) StartClipboardWatcher() {
+	go func() {
+		lastSeen := ""
+		if cur, err := platform.ReadClipboard(); err == nil {
+			lastSeen = strings.TrimSpace(cur)
+		}
+		ticker := time.NewTicker(1500 * time.Millisecond)
+		defer ticker.Stop()
+		for range ticker.C {
+			c := s.cfg.Get()
+			if !c.AutoSyncClipboard {
+				continue
+			}
+			cur, err := platform.ReadClipboard()
+			if err != nil {
+				continue
+			}
+			cur = strings.TrimSpace(cur)
+			if cur == "" || cur == lastSeen || len(cur) > 65536 {
+				continue
+			}
+			lastSeen = cur
+
+			pro.mu.RLock()
+			isEcho := (cur == pro.lastSyncClip && time.Since(pro.lastSyncAt) < 12*time.Second)
+			pro.mu.RUnlock()
+			if isEcho {
+				continue
+			}
+
+			online := s.discovery.OnlinePeers()
+			for devID := range online {
+				if _, paired := c.TrustedDevices[devID]; paired {
+					go func(id, txt string) {
+						_ = s.SendTextToDevice(id, txt)
+					}(devID, cur)
+				}
+			}
+		}
+	}()
+}
+
+// ---------------------------------------------------------------------------
+// 3. Web Share Mode (Local Wi-Fi + Optional Free Public Internet Tunnel)
+// ---------------------------------------------------------------------------
+func (s *Server) webShareLocalURL() string {
+	pro.mu.RLock()
+	tok := pro.wsToken
+	active := pro.wsActive
+	pro.mu.RUnlock()
+	if !active || tok == "" {
+		return ""
+	}
+	ips := GetLocalIPs()
+	ip := "127.0.0.1"
+	if len(ips) > 0 {
+		ip = ips[0]
+	}
+	return fmt.Sprintf("http://%s:%d/share/%s", ip, s.cfg.Get().Port, tok)
+}
+
+func (s *Server) StopWebShare() {
+	pro.mu.Lock()
+	pro.wsActive = false
+	pro.wsToken = ""
+	pro.wsFiles = nil
+	pro.wsPublicURL = ""
+	pro.wsTunnelBusy = false
+	pro.wsTunnelErr = ""
+	if pro.wsTunnelCmd != nil && pro.wsTunnelCmd.Process != nil {
+		_ = pro.wsTunnelCmd.Process.Kill()
+		pro.wsTunnelCmd = nil
+	}
+	pro.mu.Unlock()
+}
+
+func (s *Server) handleLocalWebShareStatus(w http.ResponseWriter, r *http.Request) {
+	pro.mu.RLock()
+	active := pro.wsActive
+	tok := pro.wsToken
+	files := append([]WebShareFile(nil), pro.wsFiles...)
+	pub := pro.wsPublicURL
+	busy := pro.wsTunnelBusy
+	terr := pro.wsTunnelErr
+	pro.mu.RUnlock()
+
+	localURL := ""
+	publicShareURL := ""
+	if active && tok != "" {
+		localURL = s.webShareLocalURL()
+		if pub != "" {
+			publicShareURL = strings.TrimRight(pub, "/") + "/share/" + tok
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active":      active,
+		"local_url":   localURL,
+		"public_url":  publicShareURL,
+		"tunnel_busy": busy,
+		"tunnel_err":  terr,
+		"files":       files,
+	})
+}
+
+func (s *Server) handleLocalWebShareStart(w http.ResponseWriter, r *http.Request) {
+	pro.mu.Lock()
+	if !pro.wsActive {
+		pro.wsActive = true
+		pro.wsToken = randHex(6)
+		pro.wsTunnelErr = ""
+	}
+	pro.mu.Unlock()
+	s.handleLocalWebShareStatus(w, r)
+}
+
+func (s *Server) handleLocalWebShareStop(w http.ResponseWriter, r *http.Request) {
+	s.StopWebShare()
+	s.handleLocalWebShareStatus(w, r)
+}
+
+func (s *Server) handleLocalWebShareAddFiles(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(128 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Failed to read shared files."})
+		return
+	}
+	fhs := r.MultipartForm.File["files"]
+	if len(fhs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No files selected."})
+		return
+	}
+	shareDir := filepath.Join(os.TempDir(), "quickdrop_webshare")
+	_ = os.MkdirAll(shareDir, 0o755)
+
+	pro.mu.Lock()
+	if !pro.wsActive {
+		pro.wsActive = true
+		pro.wsToken = randHex(6)
+	}
+	for _, fh := range fhs {
+		src, err := fh.Open()
+		if err != nil {
+			continue
+		}
+		id := randHex(4)
+		safeName := filepath.Base(fh.Filename)
+		dstPath := filepath.Join(shareDir, id+"_"+safeName)
+		dst, err := os.Create(dstPath)
+		if err != nil {
+			_ = src.Close()
+			continue
+		}
+		n, _ := io.Copy(dst, src)
+		_ = dst.Close()
+		_ = src.Close()
+		pro.wsFiles = append(pro.wsFiles, WebShareFile{ID: id, Name: safeName, Path: dstPath, Size: n})
+	}
+	pro.mu.Unlock()
+	s.handleLocalWebShareStatus(w, r)
+}
+
+func (s *Server) handleLocalWebShareQR(w http.ResponseWriter, r *http.Request) {
+	pro.mu.RLock()
+	active := pro.wsActive
+	tok := pro.wsToken
+	pub := pro.wsPublicURL
+	pro.mu.RUnlock()
+
+	if !active || tok == "" {
+		http.Error(w, "Web Share is not active", http.StatusNotFound)
+		return
+	}
+	target := s.webShareLocalURL()
+	if r.URL.Query().Get("mode") == "public" && pub != "" {
+		target = strings.TrimRight(pub, "/") + "/share/" + tok
+	}
+	png, err := qrcode.Encode(target, qrcode.Medium, 220)
+	if err != nil {
+		http.Error(w, "QR error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	_, _ = w.Write(png)
+}
+
+func ensureCloudflaredBinary() (string, error) {
+	if p, err := exec.LookPath("cloudflared"); err == nil {
+		return p, nil
+	}
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		base = os.TempDir()
+	}
+	dir := filepath.Join(base, "QuickDropLAN")
+	_ = os.MkdirAll(dir, 0o755)
+	exeName := "cloudflared"
+	dlURL := "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+	if runtime.GOOS == "windows" {
+		exeName = "cloudflared.exe"
+		dlURL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+	}
+	target := filepath.Join(dir, exeName)
+	if fi, err := os.Stat(target); err == nil && fi.Size() > 1024*1024 {
+		return target, nil
+	}
+	client := &http.Client{Timeout: 90 * time.Second}
+	resp, err := client.Get(dlURL)
+	if err != nil {
+		return "", fmt.Errorf("failed to download cloudflared tunnel helper: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+	}
+	tmp := target + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return "", err
+	}
+	_, err = io.Copy(f, resp.Body)
+	_ = f.Close()
+	if err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	_ = os.Chmod(tmp, 0o755)
+	if err := os.Rename(tmp, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (s *Server) handleLocalWebShareTunnel(w http.ResponseWriter, r *http.Request) {
+	pro.mu.Lock()
+	if !pro.wsActive {
+		pro.wsActive = true
+		pro.wsToken = randHex(6)
+	}
+	if pro.wsPublicURL != "" || pro.wsTunnelBusy {
+		pro.mu.Unlock()
+		s.handleLocalWebShareStatus(w, r)
+		return
+	}
+	pro.wsTunnelBusy = true
+	pro.wsTunnelErr = ""
+	pro.mu.Unlock()
+
+	port := s.cfg.Get().Port
+	go func() {
+		bin, err := ensureCloudflaredBinary()
+		if err != nil {
+			pro.mu.Lock()
+			pro.wsTunnelBusy = false
+			pro.wsTunnelErr = err.Error()
+			pro.mu.Unlock()
+			return
+		}
+		cmd := exec.Command(bin, "tunnel", "--url", fmt.Sprintf("http://127.0.0.1:%d", port), "--no-autoupdate")
+		platform.HideCmdWindow(cmd)
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			pro.mu.Lock()
+			pro.wsTunnelBusy = false
+			pro.wsTunnelErr = err.Error()
+			pro.mu.Unlock()
+			return
+		}
+		if err := cmd.Start(); err != nil {
+			pro.mu.Lock()
+			pro.wsTunnelBusy = false
+			pro.wsTunnelErr = err.Error()
+			pro.mu.Unlock()
+			return
+		}
+		pro.mu.Lock()
+		pro.wsTunnelCmd = cmd
+		pro.mu.Unlock()
+
+		reURL := regexp.MustCompile(`https://[a-zA-Z0-9\-]+\.trycloudflare\.com`)
+		sc := bufio.NewScanner(stderr)
+		found := false
+		for sc.Scan() {
+			line := sc.Text()
+			if m := reURL.FindString(line); m != "" && !found {
+				found = true
+				pro.mu.Lock()
+				pro.wsPublicURL = m
+				pro.wsTunnelBusy = false
+				pro.mu.Unlock()
+			}
+		}
+		if !found {
+			pro.mu.Lock()
+			pro.wsTunnelBusy = false
+			if pro.wsActive && pro.wsPublicURL == "" {
+				pro.wsTunnelErr = "Could not establish public tunnel. Check your internet connection."
+			}
+			pro.mu.Unlock()
+		}
+	}()
+
+	s.handleLocalWebShareStatus(w, r)
+}
+
+func (s *Server) handlePublicWebShare(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/share/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.Error(w, "Invalid share link", http.StatusNotFound)
+		return
+	}
+	tok := parts[0]
+
+	pro.mu.RLock()
+	active := pro.wsActive && pro.wsToken == tok
+	files := append([]WebShareFile(nil), pro.wsFiles...)
+	pro.mu.RUnlock()
+	if !active {
+		http.Error(w, "This QuickDrop Web Share link has expired or been stopped.", http.StatusNotFound)
+		return
+	}
+
+	// GET /share/<tok>/download/<id>
+	if len(parts) >= 3 && parts[1] == "download" {
+		fid := parts[2]
+		for _, f := range files {
+			if f.ID == fid {
+				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, f.Name))
+				http.ServeFile(w, r, f.Path)
+				return
+			}
+		}
+		http.Error(w, "File not found", http.StatusNotFound)
+		return
+	}
+
+	// POST /share/<tok>/upload
+	if len(parts) >= 2 && parts[1] == "upload" && r.Method == http.MethodPost {
+		if err := r.ParseMultipartForm(128 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Upload failed"})
+			return
+		}
+		c := s.cfg.Get()
+		uploaded := 0
+		for _, fh := range r.MultipartForm.File["files"] {
+			src, err := fh.Open()
+			if err != nil {
+				continue
+			}
+			finalPath, err := storage.ResolveDestination(c.SaveDir, filepath.Base(fh.Filename), "", false, c.AutoOrganize, c.DuplicatePolicy)
+			if err != nil {
+				_ = src.Close()
+				continue
+			}
+			_ = os.MkdirAll(filepath.Dir(finalPath), 0o755)
+			dst, err := os.Create(finalPath)
+			if err != nil {
+				_ = src.Close()
+				continue
+			}
+			n, _ := io.Copy(dst, src)
+			_ = dst.Close()
+			_ = src.Close()
+			uploaded++
+			s.resumer.RecordCompletedReceive(storage.TransferState{
+				ID:            "web-" + randHex(5),
+				DeviceID:      "web-guest",
+				DeviceName:    "Web Browser",
+				FileName:      filepath.Base(finalPath),
+				TotalSize:     n,
+				ReceivedBytes: n,
+				FinalPath:     finalPath,
+			})
+		}
+		if uploaded > 0 {
+			platform.ShowNotification("Web Share Upload", fmt.Sprintf("Received %d file(s) from Web Browser.", uploaded))
+			s.broadcast(map[string]any{"type": "paired"})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "count": uploaded})
+		return
+	}
+
+	// Render clean, standalone browser page for downloading shared files & uploading to PC
+	var listHTML strings.Builder
+	if len(files) == 0 {
+		listHTML.WriteString(`<div class="empty">No PC files shared yet — you can upload files to this PC below.</div>`)
+	} else {
+		for _, f := range files {
+			listHTML.WriteString(fmt.Sprintf(
+				`<div class="frow"><div class="fname">%s <small>(%s)</small></div><a class="btn" href="/share/%s/download/%s">Download</a></div>`,
+				html.EscapeString(f.Name), formatBytes(f.Size), tok, f.ID,
+			))
+		}
+	}
+	page := fmt.Sprintf(webShareGuestHTML, html.EscapeString(s.cfg.Get().DeviceName), listHTML.String(), tok)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(page))
+}
+
+const webShareGuestHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QuickDrop Web Share</title>
+<style>
+body{margin:0;padding:18px;font-family:system-ui,-apple-system,sans-serif;background:#0B0F1A;color:#F1F5F9;}
+.wrap{max-width:520px;margin:0 auto;}
+.card{background:#131A2B;border:1px solid #25314B;border-radius:14px;padding:16px;margin-bottom:14px;}
+h2{margin:0 0 4px;font-size:18px;} p{margin:0 0 12px;color:#94A3B8;font-size:13px;}
+.frow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid #1E2940;}
+.frow:last-child{border-bottom:none;}
+.fname{font-size:13.5px;font-weight:600;word-break:break-all;} .fname small{color:#94A3B8;font-weight:400;}
+.btn{display:inline-block;padding:7px 13px;border-radius:8px;background:#6366F1;color:#fff;text-decoration:none;font-size:12.5px;font-weight:700;border:none;cursor:pointer;}
+.empty{color:#94A3B8;font-size:13px;padding:8px 0;}
+#upMsg{margin-top:8px;font-size:12.5px;color:#34D399;font-weight:600;}
+</style>
+</head>
+<body><div class="wrap">
+  <div class="card">
+    <h2>QuickDrop Web Share</h2>
+    <p>Connected to <strong>%s</strong> — no app needed.</p>
+    %s
+  </div>
+  <div class="card">
+    <h2>Send Files to PC</h2>
+    <p>Choose any photos, videos, or files from your device to upload directly.</p>
+    <input type="file" id="fi" multiple style="margin-bottom:10px;width:100%%;color:#CBD5E1;">
+    <button class="btn" onclick="doUp()">Upload to PC</button>
+    <div id="upMsg"></div>
+  </div>
+</div>
+<script>
+async function doUp(){
+  const inp = document.getElementById('fi');
+  if(!inp.files.length){ document.getElementById('upMsg').textContent='Select at least one file.'; return; }
+  const fd = new FormData();
+  for(const f of inp.files) fd.append('files', f);
+  document.getElementById('upMsg').textContent='Uploading...';
+  const r = await fetch('/share/%s/upload', {method:'POST', body:fd});
+  if(r.ok){ const d = await r.json(); document.getElementById('upMsg').textContent='Uploaded ' + d.count + ' file(s) to PC!'; inp.value=''; }
+  else { document.getElementById('upMsg').textContent='Upload failed.'; }
+}
+</script></body></html>`
+
+// ---------------------------------------------------------------------------
+// 4. Wireless Phone File Browser (Browse & Pull Phone Files from PC)
+// ---------------------------------------------------------------------------
+func (s *Server) handleLocalPhoneList(w http.ResponseWriter, r *http.Request) {
+	devID := r.URL.Query().Get("device_id")
+	subPath := r.URL.Query().Get("path")
+	if err := s.EnsureDeviceOnline(devID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
+	c := s.cfg.Get()
+	dev := c.TrustedDevices[devID]
+	baseURL, _ := s.discovery.ResolvePeerAddr(dev.ID, dev.LastIP, dev.LastPort)
+	if baseURL == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Phone is offline."})
+		return
+	}
+	req, _ := http.NewRequest(http.MethodGet, baseURL+"/api/files/list?path="+url.QueryEscape(subPath), nil)
+	req.Header.Set("X-Device-ID", c.DeviceID)
+	req.Header.Set("X-Auth-Token", dev.Token)
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Could not browse phone: " + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+func (s *Server) handleLocalPhonePull(w http.ResponseWriter, r *http.Request) {
+	var reqBody struct {
+		DeviceID string `json:"device_id"`
+		Path     string `json:"path"`
+		Name     string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil || reqBody.DeviceID == "" || reqBody.Path == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Device and phone file path are required."})
+		return
+	}
+	if err := s.EnsureDeviceOnline(reqBody.DeviceID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
+	c := s.cfg.Get()
+	dev := c.TrustedDevices[reqBody.DeviceID]
+	baseURL, _ := s.discovery.ResolvePeerAddr(dev.ID, dev.LastIP, dev.LastPort)
+	if baseURL == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Phone is offline."})
+		return
+	}
+	req, _ := http.NewRequest(http.MethodGet, baseURL+"/api/files/download?path="+url.QueryEscape(reqBody.Path), nil)
+	req.Header.Set("X-Device-ID", c.DeviceID)
+	req.Header.Set("X-Auth-Token", dev.Token)
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Download failed: " + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		writeJSON(w, resp.StatusCode, map[string]string{"error": "Phone refused file download."})
+		return
+	}
+	fname := reqBody.Name
+	if fname == "" {
+		fname = filepath.Base(reqBody.Path)
+	}
+	finalPath, err := storage.ResolveDestination(c.SaveDir, fname, "", false, c.AutoOrganize, c.DuplicatePolicy)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(finalPath), 0o755)
+	dst, err := os.Create(finalPath)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	n, err := io.Copy(dst, resp.Body)
+	_ = dst.Close()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.resumer.RecordCompletedReceive(storage.TransferState{
+		ID:            "pull-" + randHex(5),
+		DeviceID:      dev.ID,
+		DeviceName:    dev.Name,
+		FileName:      filepath.Base(finalPath),
+		TotalSize:     n,
+		ReceivedBytes: n,
+		FinalPath:     finalPath,
+	})
+	platform.ShowNotification("Downloaded from Phone", fmt.Sprintf("Saved %s from %s.", filepath.Base(finalPath), dev.Name))
+	s.broadcast(map[string]any{"type": "paired"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "saved", "path": finalPath, "size": n})
+}
+
+// ---------------------------------------------------------------------------
+// 5. Phone OTP-Only Mirror (Instant Compact Popup + 1-Click Copy)
+// ---------------------------------------------------------------------------
+func (s *Server) handleReceiveOTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed."})
+		return
+	}
+	devID, ok, _ := s.authorize(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Device not paired."})
+		return
+	}
+	var req struct {
+		Code    string `json:"code"`
+		Sender  string `json:"sender"`
+		Preview string `json:"preview"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Code) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "OTP code is required."})
+		return
+	}
+	c := s.cfg.Get()
+	devName := devID
+	if d, exists := c.TrustedDevices[devID]; exists {
+		devName = d.Name
+	}
+	entry := &OtpEntry{
+		Code:       strings.TrimSpace(req.Code),
+		Sender:     strings.TrimSpace(req.Sender),
+		Preview:    strings.TrimSpace(req.Preview),
+		DeviceName: devName,
+		ReceivedAt: time.Now().Format("15:04:05"),
+	}
+	pro.mu.Lock()
+	pro.latestOtp = entry
+	pro.mu.Unlock()
+
+	if c.AutoCopyText {
+		MarkSyncedClipboard(entry.Code)
+		_ = platform.WriteClipboard(entry.Code)
+	}
+	s.broadcast(map[string]any{"type": "otp", "otp": entry})
+	if c.OtpMirrorPopup {
+		_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/otp", c.Port), 320, 195)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "received"})
+}
+
+func (s *Server) handleLocalOTPLatest(w http.ResponseWriter, r *http.Request) {
+	pro.mu.RLock()
+	entry := pro.latestOtp
+	pro.mu.RUnlock()
+	if entry == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"empty": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, entry)
+}
+
+func (s *Server) handleLocalOTPPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(renderThemedHTML(otpPopupHTML))
+}
+
+const otpPopupHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><title>QuickDrop OTP</title>
+<style>
+:root{color-scheme:light;--bg:#F5F7FB;--card:#FFFFFF;--border:#DCE2EE;--text:#0F172A;--muted:#64748B;--accent:#4F46E5;--ok:#10B981;}
+html.dark{color-scheme:dark;--bg:#0B0F1A;--card:#131A2B;--border:#25314B;--text:#F1F5F9;--muted:#94A3B8;--accent:#6366F1;--ok:#34D399;}
+*{box-sizing:border-box;margin:0;padding:0;user-select:none;}
+body{height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;padding:12px;}
+.box{width:100%;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;text-align:center;}
+.meta{font-size:11.5px;color:var(--muted);margin-bottom:6px;}
+.code{font-size:28px;font-weight:800;letter-spacing:4px;color:var(--accent);margin:6px 0 8px;user-select:text;}
+.prev{font-size:11px;color:var(--muted);margin-bottom:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.row{display:flex;gap:8px;justify-content:center;}
+.btn{height:30px;padding:0 14px;border-radius:6px;border:none;background:var(--accent);color:#fff;font-size:12px;font-weight:700;cursor:pointer;}
+.btn.sec{background:transparent;border:1px solid var(--border);color:var(--text);}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="meta" id="meta">Phone OTP</div>
+  <div class="code" id="code">------</div>
+  <div class="prev" id="prev"></div>
+  <div class="row">
+    <button class="btn" id="cpBtn" onclick="copyOtp()">Copy OTP</button>
+    <button class="btn sec" onclick="window.close()">Close</button>
+  </div>
+</div>
+<script>
+let curCode = '';
+async function loadOtp(){
+  try{
+    const r = await fetch('/local/api/otp/latest'); const d = await r.json();
+    if(d.code){
+      curCode = d.code;
+      document.getElementById('code').textContent = d.code;
+      document.getElementById('meta').textContent = (d.sender || 'OTP') + ' • ' + (d.device_name || 'Phone');
+      document.getElementById('prev').textContent = d.preview || '';
+    }
+  }catch{}
+}
+async function copyOtp(){
+  if(!curCode) return;
+  await fetch('/local/api/copy-text',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:curCode})});
+  document.getElementById('cpBtn').textContent = 'Copied!';
+  setTimeout(()=>window.close(), 700);
+}
+loadOtp();
+setTimeout(()=>window.close(), 22000);
+</script>
+</body></html>`
+
+// ---------------------------------------------------------------------------
+// 6. GitHub In-App Auto-Update Checker
+// ---------------------------------------------------------------------------
+func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) {
+	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
+	if repo == "" {
+		repo = buildRepo
+	}
+	if repo == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"current_version": buildVersion,
+			"update_available": false,
+			"message": "GitHub repository metadata is injected automatically on GitHub Actions builds.",
+		})
+		return
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	req, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+	req.Header.Set("User-Agent", "QuickDrop-LAN-Updater")
+	resp, err := client.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Could not reach GitHub: " + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"current_version":  buildVersion,
+			"latest_version":   buildVersion,
+			"update_available": false,
+			"release_url":      "https://github.com/" + repo + "/actions",
+			"message":          "No GitHub Release published yet. You are on " + buildVersion + ".",
+		})
+		return
+	}
+	var rel struct {
+		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
+		Name    string `json:"name"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Invalid GitHub response."})
+		return
+	}
+	latest := strings.TrimSpace(rel.TagName)
+	avail := latest != "" && latest != buildVersion
+	writeJSON(w, http.StatusOK, map[string]any{
+		"current_version":  buildVersion,
+		"latest_version":   latest,
+		"update_available": avail,
+		"release_url":      rel.HTMLURL,
+		"message":          fmt.Sprintf("Current: %s • Latest: %s", buildVersion, latest),
+	})
+}
+
+func (s *Server) handleLocalOpenURL(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.URL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL is required."})
+		return
+	}
+	if err := platform.OpenURL(req.URL); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "opened"})
+}
