@@ -29,6 +29,8 @@ var (
 	procSetWindowLongPtrW   = user32.NewProc("SetWindowLongPtrW")
 	procCallWindowProcW     = user32.NewProc("CallWindowProcW")
 	procDestroyWindow       = user32.NewProc("DestroyWindow")
+	procIsWindowVisible     = user32.NewProc("IsWindowVisible")
+	procReleaseCapture      = user32.NewProc("ReleaseCapture")
 	procExtractIconW        = shell32.NewProc("ExtractIconW")
 )
 
@@ -40,6 +42,8 @@ const (
 	swpNoMove          = 0x0002
 	swpShowWindow      = 0x0040
 	wmClose            = 0x0010
+	wmNCLButtonDown    = 0x00A1
+	htCaption          = 2
 	wmSetIcon          = 0x0080
 	wmAppForceClose    = 0x8000 + 99
 	iconSmall          = 0
@@ -132,6 +136,33 @@ func PrewarmHubWindow(port int) {
 		"--hidden", "1",
 	)
 	_ = cmd.Start()
+}
+
+
+// IsBubbleOpen returns true when the Floating Drop Bubble window exists and is visible.
+func IsBubbleOpen() bool {
+	hwnd := findWindowByTitle("QuickDrop Drop Bubble")
+	if hwnd == 0 {
+		return false
+	}
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	return vis != 0
+}
+
+// ToggleBubble opens the Floating Drop Bubble if hidden, or closes it if already open.
+// Returns the new visibility state (true = open, false = hidden).
+func ToggleBubble(port int) bool {
+	hwnd := findWindowByTitle("QuickDrop Drop Bubble")
+	if hwnd != 0 {
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		procPostMessageW.Call(hwnd, wmAppForceClose, 0, 0)
+		procPostMessageW.Call(hwnd, wmClose, 0, 0)
+		if vis != 0 {
+			return false
+		}
+	}
+	_ = OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", port), 176, 196)
+	return true
 }
 
 // CloseWarmHubWindow cleanly terminates the hidden warm Hub window when exiting QuickDrop from the tray.
@@ -264,6 +295,12 @@ func RunNativeWindowFromArgs(args []string) {
 		hint = webview2.HintFixed
 	}
 	w.SetSize(*width, *height, hint)
+	_ = w.Bind("qdStartDrag", func() {
+		if hwnd != 0 {
+			procReleaseCapture.Call()
+			procPostMessageW.Call(hwnd, wmNCLButtonDown, htCaption, 0)
+		}
+	})
 	w.Init(nativeLockdownJS)
 	w.Navigate(*urlStr)
 	w.Run()

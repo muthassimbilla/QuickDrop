@@ -2,6 +2,7 @@ package tray
 
 import (
 	"fmt"
+	"time"
 
 	"fyne.io/systray"
 
@@ -24,6 +25,16 @@ func (a *App) Run() {
 	systray.Run(a.onReady, a.onExit)
 }
 
+func setBubbleMenuLabel(item *systray.MenuItem, open bool) {
+	if open {
+		item.SetTitle("Hide Floating Drop Bubble")
+		item.SetTooltip("Hide the mini desktop drop target")
+	} else {
+		item.SetTitle("Show Floating Drop Bubble")
+		item.SetTooltip("Open mini desktop drop target")
+	}
+}
+
 func (a *App) onReady() {
 	systray.SetIcon(IconBytes)
 	systray.SetTitle("QuickDrop")
@@ -38,9 +49,26 @@ func (a *App) onReady() {
 	mQuit := systray.AddMenuItem("Exit QuickDrop", "Stop QuickDrop background service")
 
 	c := a.cfg.Get()
+	bubbleVisible := false
 	if c.FloatingBubble {
-		_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", c.Port), 170, 190)
+		_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", c.Port), 176, 196)
+		bubbleVisible = true
+		setBubbleMenuLabel(mBubble, true)
 	}
+
+	// Keep tray label smartly synced even if user closes bubble with X or toggles it from Hub
+	go func() {
+		ticker := time.NewTicker(1200 * time.Millisecond)
+		defer ticker.Stop()
+		last := bubbleVisible
+		for range ticker.C {
+			cur := platform.IsBubbleOpen()
+			if cur != last {
+				last = cur
+				setBubbleMenuLabel(mBubble, cur)
+			}
+		}
+	}()
 
 	go func() {
 		for {
@@ -56,7 +84,8 @@ func (a *App) onReady() {
 
 			case <-mBubble.ClickedCh:
 				port := a.cfg.Get().Port
-				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", port), 170, 190)
+				nowOpen := platform.ToggleBubble(port)
+				setBubbleMenuLabel(mBubble, nowOpen)
 
 			case <-mOpenFolder.ClickedCh:
 				_ = platform.OpenFolder(a.cfg.Get().SaveDir)

@@ -84,3 +84,7 @@ func RunNativeWindowFromArgs(args []string) {}
 func PrewarmHubWindow(port int) {}
 
 func CloseWarmHubWindow() {}
+
+func IsBubbleOpen() bool { return false }
+
+func ToggleBubble(port int) bool { return false }

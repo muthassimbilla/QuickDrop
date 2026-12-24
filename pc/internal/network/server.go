@@ -839,7 +839,8 @@ func (s *Server) handleLocalState(w http.ResponseWriter, r *http.Request) {
 		"devices":   devs,
 		"transfers": s.resumer.List(),
 		"clipboard": clips,
-		"approvals": pending,
+		"approvals":   pending,
+		"bubble_open": platform.IsBubbleOpen(),
 	})
 }
 
@@ -1014,8 +1015,8 @@ func (s *Server) handleLocalOpenQR(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLocalOpenBubble(w http.ResponseWriter, r *http.Request) {
 	port := s.cfg.Get().Port
-	_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", port), 170, 190)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	open := platform.ToggleBubble(port)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "open": open})
 }
 
 func (s *Server) handleLocalFixFirewall(w http.ResponseWriter, r *http.Request) {
@@ -1050,6 +1051,10 @@ func (s *Server) handleLocalSendPath(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Device and file/folder path are required."})
 		return
 	}
+	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
 	go func() {
 		if err := s.SendPathToDevice(req.DeviceID, req.Path); err != nil {
 			platform.ShowNotification("QuickDrop Send Failed", err.Error())
@@ -1065,6 +1070,10 @@ func (s *Server) handleLocalSendText(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceID == "" || req.Text == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Device and text are required."})
+		return
+	}
+	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
 	if err := s.SendTextToDevice(req.DeviceID, req.Text); err != nil {
@@ -1143,6 +1152,10 @@ func (s *Server) handleReceiveClipboardImage(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleLocalClipboardPreview(w http.ResponseWriter, r *http.Request) {
+	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
 	if imgBytes, err := platform.ReadClipboardImage(); err == nil && len(imgBytes) > 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"type":     "image",
@@ -1205,6 +1218,10 @@ func (s *Server) handleLocalSendUploaded(w http.ResponseWriter, r *http.Request)
 	deviceID := r.FormValue("device_id")
 	if deviceID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Please select a target device."})
+		return
+	}
+	if err := s.EnsureDeviceOnline(deviceID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
 	files := r.MultipartForm.File["files"]
@@ -1345,6 +1362,10 @@ func (s *Server) handleRemoteScreenshot(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error": "PC Screenshot permission is disabled for this device. Enable 'Allow Screenshot' for this phone under PC Devices.",
 		})
+		return
+	}
+	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
 	pngBytes, err := platform.CaptureScreenshotPNG()
@@ -1894,7 +1915,7 @@ table.idm-table td {
         <div class="pane-bar">
           <span class="pane-title">Paired Devices &amp; Permissions</span>
           <div style="display:flex;gap:8px;">
-            <button class="btn sec xs" onclick="openBubble()">Drop Bubble</button>
+            <button class="btn sec xs" id="hubBubbleBtn" onclick="openBubble()">Show Floating Drop</button>
             <button class="btn xs" onclick="openQR()">+ Pair New Phone (QR)</button>
           </div>
         </div>
@@ -1990,7 +2011,7 @@ table.idm-table td {
     <div class="sb-right">
       <span class="sb-link" id="sbDir" onclick="openSaveDir()" title="Click to open Receive Folder">Save to: ...</span>
       <span class="sb-sep"></span>
-      <span>QuickDrop LAN v1.3.3</span>
+      <span>QuickDrop LAN v1.3.4</span>
     </div>
   </div>
 </div>
@@ -2225,6 +2246,8 @@ async function loadState() {
     if (appState.settings && appState.settings.save_dir) {
       document.getElementById('sbDir').textContent = 'Save to: ' + appState.settings.save_dir;
     }
+    const hb = document.getElementById('hubBubbleBtn');
+    if (hb) hb.textContent = appState.bubble_open ? 'Hide Floating Drop' : 'Show Floating Drop';
 
     const sel = document.getElementById('device');
     const prevVal = sel.value;
@@ -2234,7 +2257,10 @@ async function loadState() {
       sel.innerHTML = devs.map(d =>
         '<option value="' + d.id + '">' + escapeHtml(d.name) + ' (' + (d.online ? 'Online' : 'Offline') + ')</option>'
       ).join('');
-      if (prevVal && devs.some(d => d.id === prevVal)) sel.value = prevVal;
+      const prevDev = devs.find(d => d.id === prevVal);
+      const firstOnline = devs.find(d => d.online);
+      if (prevDev && (prevDev.online || !firstOnline)) sel.value = prevVal;
+      else if (firstOnline) sel.value = firstOnline.id;
     }
 
     const dBox = document.getElementById('devicesList');
@@ -2321,9 +2347,23 @@ window.addEventListener('drop', e => {
   }
 });
 
-async function sendSelectedFiles() {
+function getOnlineDeviceId() {
   const device_id = document.getElementById('device').value;
-  if (!device_id) return showPopup('No Phone Selected', 'Click Pair QR to connect your phone first.');
+  if (!device_id) {
+    showPopup('No Phone Paired', 'Click Pair QR to connect your phone first.');
+    return null;
+  }
+  const dev = (appState.devices || []).find(d => d.id === device_id);
+  if (!dev || !dev.online) {
+    showPopup('Device Offline', (dev ? dev.name : 'Selected phone') + ' is currently offline. Open QuickDrop on your phone on the same Wi-Fi/Hotspot and try again.');
+    return null;
+  }
+  return device_id;
+}
+
+async function sendSelectedFiles() {
+  const device_id = getOnlineDeviceId();
+  if (!device_id) return;
   if (!selectedFiles.length) return;
   const wrap = document.getElementById('uploadProgWrap');
   const fill = document.getElementById('barFill');
@@ -2352,8 +2392,8 @@ async function sendSelectedFiles() {
 }
 
 async function openPathModal(prefill) {
-  const device_id = document.getElementById('device').value;
-  if (!device_id) return showPopup('No Phone Selected', 'Pair and select a phone first.');
+  const device_id = getOnlineDeviceId();
+  if (!device_id) return;
   const path = await showPopup('Send File or Folder Path', 'Enter a local file or folder path on your PC:', {
     input: true, defaultVal: prefill || '', placeholder: 'C:\\Users\\...\\FolderOrFile', confirmLabel: 'Send'
   });
@@ -2364,8 +2404,8 @@ async function openPathModal(prefill) {
 }
 
 async function openTextModal() {
-  const device_id = document.getElementById('device').value;
-  if (!device_id) return showPopup('No Phone Selected', 'Pair and select a phone first.');
+  const device_id = getOnlineDeviceId();
+  if (!device_id) return;
   const text = await showPopup('Send Text or Link', 'Paste text or a URL to deliver instantly:', {
     textarea: true, placeholder: 'Type or paste message / URL...', confirmLabel: 'Send'
   });
@@ -2376,10 +2416,10 @@ async function openTextModal() {
 }
 
 async function sendQuickText() {
-  const device_id = document.getElementById('device').value;
+  const device_id = getOnlineDeviceId();
+  if (!device_id) return;
   const inp = document.getElementById('quickText');
   const text = inp.value.trim();
-  if (!device_id) return showPopup('No Phone Selected', 'Pair and select a phone first.');
   if (!text) return;
   const res = await fetch('/local/api/send-text', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({device_id, text}) });
   if (res.ok) { inp.value = ''; loadState(); }
@@ -2387,16 +2427,16 @@ async function sendQuickText() {
 }
 
 async function sendScreenshot() {
-  const device_id = document.getElementById('device').value;
-  if (!device_id) return showPopup('No Phone Selected', 'Pair and select a phone first.');
+  const device_id = getOnlineDeviceId();
+  if (!device_id) return;
   const res = await fetch('/local/api/send-screenshot', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({device_id}) });
   if (res.ok) showPopup('Screenshot Sent', 'Captured PC screen & sent to your phone!');
   else { const err = await res.json().catch(()=>({})); showPopup('Screenshot Failed', err.error || 'Could not capture/send screenshot.'); }
 }
 
 async function previewAndSendClipboard() {
-  const device_id = document.getElementById('device').value;
-  if (!device_id) return showPopup('No Phone Selected', 'Pair and select a phone first.');
+  const device_id = getOnlineDeviceId();
+  if (!device_id) return;
   const pr = await fetch('/local/api/clipboard-preview');
   const p = await pr.json();
   if (p.type === 'empty') return showPopup('Clipboard Empty', 'Copy text or an image on your PC first.');
@@ -2413,8 +2453,8 @@ async function copyClipText(text) {
   await fetch('/local/api/copy-text', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text}) });
 }
 async function resendClipText(text) {
-  const device_id = document.getElementById('device').value;
-  if (!device_id) return showPopup('No Phone Selected', 'Pair a phone first.');
+  const device_id = getOnlineDeviceId();
+  if (!device_id) return;
   const res = await fetch('/local/api/send-text', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({device_id, text}) });
   if (!res.ok) showPopup('Send Failed', 'Could not reach selected phone.');
 }
@@ -2429,7 +2469,7 @@ async function locateFile(path) {
 }
 async function openSaveDir() { await fetch('/local/api/open-save-dir', { method:'POST' }); }
 async function openQR() { await fetch('/local/api/open-qr', { method:'POST' }); }
-async function openBubble() { await fetch('/local/api/open-bubble', { method:'POST' }); }
+async function openBubble() { const r = await fetch('/local/api/open-bubble', { method:'POST' }); const d = await r.json().catch(()=>({})); const hb = document.getElementById('hubBubbleBtn'); if (hb && typeof d.open === 'boolean') hb.textContent = d.open ? 'Hide Floating Drop' : 'Show Floating Drop'; }
 
 async function saveDevPerms(id) {
   const trusted = document.getElementById('tr_' + id).checked;
@@ -2582,68 +2622,134 @@ const bubbleHTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>QuickDrop</title>
+<title>QuickDrop Drop Bubble</title>
 <link rel="icon" type="image/png" href="/local/logo.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
-  :root { color-scheme:light; --bg:#F5F7FB; }
-  html.dark { color-scheme:dark; --bg:#0B0F1A; }
+  :root { color-scheme:light; --bg:#F5F7FB; --muted:#64748B; }
+  html.dark { color-scheme:dark; --bg:#0B0F1A; --muted:#94A3B8; }
   * { box-sizing:border-box; user-select:none; }
   body {
-    margin:0; height:100vh; display:flex; align-items:center; justify-content:center;
-    background:var(--bg,#F5F7FB); font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; overflow:hidden;
+    margin:0; height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:var(--bg); font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; overflow:hidden;
+    cursor:grab;
   }
+  body:active { cursor:grabbing; }
   .bubble {
-    width:118px; height:118px; border-radius:50%;
+    width:122px; height:122px; border-radius:50%;
     background:linear-gradient(135deg,#4F46E5,#06B6D4);
     display:flex; flex-direction:column; align-items:center; justify-content:center;
-    color:#fff; text-align:center; cursor:pointer; padding:10px;
-    box-shadow:0 8px 24px rgba(79,70,229,0.45);
+    color:#FFFFFF; text-align:center; cursor:grab; padding:10px;
     border:2px solid rgba(255,255,255,0.28);
-    transition:transform 0.18s, box-shadow 0.18s;
   }
-  .bubble.over { transform:scale(1.08); box-shadow:0 0 0 6px rgba(129,140,248,0.4); }
-  .bubble img { width:34px; height:34px; border-radius:9px; margin-bottom:5px; }
-  .bubble span { font-size:11px; font-weight:800; line-height:1.2; }
-  .bubble small { font-size:9.5px; opacity:0.85; margin-top:2px; }
+  .bubble.offline {
+    background:linear-gradient(135deg,#475569,#334155);
+  }
+  .bubble.over { transform:scale(1.06); border-color:#A5B4FC; }
+  .bubble img { width:34px; height:34px; border-radius:9px; margin-bottom:5px; pointer-events:none; }
+  .bubble span { font-size:11px; font-weight:800; line-height:1.2; pointer-events:none; }
+  .bubble small { font-size:9.5px; opacity:0.9; margin-top:2px; pointer-events:none; max-width:96px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .hint { margin-top:6px; font-size:10px; color:var(--muted); pointer-events:none; }
 </style>
 </head>
 <body>
-  <div id="b" class="bubble" onclick="document.getElementById('fi').click()">
+  <div id="b" class="bubble offline" title="Drag to move anywhere • Click or drop files to send">
     <img src="/local/logo.png" alt="QD">
-    <span id="lbl">Drop to Send</span>
-    <small id="sub">Ready</small>
+    <span id="lbl">No Device Online</span>
+    <small id="sub">Open phone app</small>
     <input id="fi" type="file" multiple style="display:none">
   </div>
+  <div class="hint">Drag anywhere to move</div>
 <script>
 let targetId = '';
+let targetName = '';
+let isOnline = false;
+
 async function loadTarget() {
   try {
-    const r = await fetch('/local/api/state'); const d = await r.json();
-    const on = (d.devices||[]).find(x=>x.online) || (d.devices||[])[0];
-    if (on) { targetId = on.id; document.getElementById('sub').textContent = on.name.slice(0,12); }
-    else { targetId = ''; document.getElementById('sub').textContent = 'No device'; }
+    const r = await fetch('/local/api/state');
+    const d = await r.json();
+    const on = (d.devices || []).find(x => x.online);
+    const bEl = document.getElementById('b');
+    if (on) {
+      targetId = on.id;
+      targetName = on.name || 'Phone';
+      isOnline = true;
+      bEl.classList.remove('offline');
+      if (document.getElementById('lbl').textContent === 'No Device Online') {
+        document.getElementById('lbl').textContent = 'Drop to Send';
+      }
+      document.getElementById('sub').textContent = targetName.slice(0, 14);
+    } else {
+      targetId = '';
+      targetName = '';
+      isOnline = false;
+      bEl.classList.add('offline');
+      document.getElementById('lbl').textContent = 'No Device Online';
+      document.getElementById('sub').textContent = (d.devices && d.devices.length) ? 'Phone offline' : 'Pair phone first';
+    }
   } catch {}
 }
+
 async function sendFiles(files) {
-  if (!files.length) return;
-  if (!targetId) { await loadTarget(); if (!targetId) { document.getElementById('lbl').textContent='Pair first'; return; } }
+  if (!files || !files.length) return;
+  await loadTarget();
+  if (!isOnline || !targetId) {
+    document.getElementById('lbl').textContent = 'Device Offline';
+    setTimeout(loadTarget, 1600);
+    return;
+  }
   const fd = new FormData();
   fd.append('device_id', targetId);
   Array.from(files).forEach(f => fd.append('files', f));
   document.getElementById('lbl').textContent = 'Sending...';
-  const res = await fetch('/local/api/send-uploaded', { method:'POST', body:fd });
-  document.getElementById('lbl').textContent = res.ok ? 'Sent!' : 'Failed';
-  setTimeout(() => { document.getElementById('lbl').textContent = 'Drop to Send'; }, 1800);
+  try {
+    const res = await fetch('/local/api/send-uploaded', { method:'POST', body:fd });
+    if (res.ok) {
+      document.getElementById('lbl').textContent = 'Sent!';
+    } else {
+      const err = await res.json().catch(() => ({}));
+      document.getElementById('lbl').textContent = (err.error && err.error.toLowerCase().includes('offline')) ? 'Device Offline' : 'Failed';
+    }
+  } catch {
+    document.getElementById('lbl').textContent = 'Failed';
+  }
+  setTimeout(() => { document.getElementById('lbl').textContent = isOnline ? 'Drop to Send' : 'No Device Online'; }, 1800);
 }
+
+// Smooth native window drag on drag >= 4px; normal click opens file picker when online
+let down = false, dragged = false, sx = 0, sy = 0;
+document.body.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  down = true; dragged = false; sx = e.screenX; sy = e.screenY;
+});
+window.addEventListener('mousemove', e => {
+  if (!down || dragged) return;
+  if (Math.abs(e.screenX - sx) >= 4 || Math.abs(e.screenY - sy) >= 4) {
+    dragged = true; down = false;
+    if (typeof window.qdStartDrag === 'function') window.qdStartDrag();
+  }
+});
+window.addEventListener('mouseup', () => { down = false; });
+
 const b = document.getElementById('b');
+b.addEventListener('click', () => {
+  if (dragged) { dragged = false; return; }
+  if (!isOnline || !targetId) {
+    document.getElementById('lbl').textContent = 'Device Offline';
+    setTimeout(loadTarget, 1400);
+    return;
+  }
+  document.getElementById('fi').click();
+});
 b.addEventListener('dragover', e => { e.preventDefault(); b.classList.add('over'); });
 b.addEventListener('dragleave', () => b.classList.remove('over'));
 b.addEventListener('drop', e => { e.preventDefault(); b.classList.remove('over'); sendFiles(e.dataTransfer.files); });
-document.getElementById('fi').addEventListener('change', e => sendFiles(e.target.files));
-try { window.resizeTo(170, 190); } catch {}
+document.getElementById('fi').addEventListener('change', e => { sendFiles(e.target.files); e.target.value = ''; });
+
 (async()=>{try{const r=await fetch('/local/api/theme');const d=await r.json();document.documentElement.classList.toggle('dark',!!d.dark);}catch{}})();
-loadTarget(); setInterval(loadTarget, 5000);
+loadTarget();
+setInterval(loadTarget, 3500);
 </script>
 </body>
 </html>`

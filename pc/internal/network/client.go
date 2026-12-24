@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +18,28 @@ import (
 )
 
 const outboundChunkSize = 512 * 1024 // 512 KB chunks for silky-smooth progress
+
+
+// EnsureDeviceOnline verifies that the target paired device is currently reachable on LAN
+// before staging or starting any transfer.
+func (s *Server) EnsureDeviceOnline(deviceID string) error {
+	c := s.cfg.Get()
+	dev, ok := c.TrustedDevices[deviceID]
+	if !ok {
+		return fmt.Errorf("selected device is not paired")
+	}
+	if _, isOn := s.discovery.OnlinePeers()[deviceID]; isOn {
+		return nil
+	}
+	if dev.LastIP != "" && dev.LastPort > 0 {
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", dev.LastIP, dev.LastPort), 600*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+	}
+	return fmt.Errorf("%s is currently offline. Open QuickDrop on your phone on the same Wi-Fi/Hotspot and try again.", dev.Name)
+}
 
 func (s *Server) SendTextToDevice(deviceID, text string) error {
 	c := s.cfg.Get()
