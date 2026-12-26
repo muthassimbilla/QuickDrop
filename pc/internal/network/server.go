@@ -2816,14 +2816,21 @@ async function cancelTransfer(id) {
   loadState();
 }
 async function checkUpdates() {
-  const r = await fetch('/local/api/check-update');
-  const d = await r.json().catch(()=>({}));
-  if (!r.ok) return showPopup('Update Check Failed', d.error || 'Could not contact GitHub.');
-  if (d.update_available && d.release_url) {
-    const ok = await showPopup('Update Available (' + d.latest_version + ')', d.message + '. Open GitHub to download?', { confirm: true, confirmLabel: 'Download' });
-    if (ok) fetch('/local/api/open-url', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: d.release_url }) });
-  } else {
-    showPopup('Up to Date', d.message || ('You are running ' + (d.current_version || 'the latest version') + '.'));
+  try {
+    const r = await fetch('/local/api/check-update');
+    const d = await r.json().catch(()=>({}));
+    if (!r.ok) return showPopup('Update Check Failed', d.error || 'Could not contact GitHub.');
+    if (d.update_available && d.release_url) {
+      const ok = await showPopup('Update Available (' + d.latest_version + ')', d.message + '. Download the latest installer now?', { confirm: true, confirmLabel: 'Download' });
+      if (ok) fetch('/local/api/open-url', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: d.release_url }) });
+    } else if (d.release_url && (d.message || '').includes('No PC GitHub Release')) {
+      const ok = await showPopup('No Release Found', d.message, { confirm: true, confirmLabel: 'Open Releases' });
+      if (ok) fetch('/local/api/open-url', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: d.release_url }) });
+    } else {
+      showPopup('Up to Date', d.message || ('You are running ' + (d.current_version || 'the latest version') + '.'));
+    }
+  } catch (e) {
+    showPopup('Update Check Failed', 'Could not connect to the update service.');
   }
 }
 

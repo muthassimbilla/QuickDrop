@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +29,7 @@ import (
 )
 
 var (
-	buildVersion = "v1.4.8"
+	buildVersion = "v1.4.9"
 	buildRepo    = ""
 )
 
@@ -992,6 +993,51 @@ setTimeout(()=>window.close(), 22000);
 // ---------------------------------------------------------------------------
 // 6. GitHub In-App Auto-Update Checker
 // ---------------------------------------------------------------------------
+func parseSemverParts(v string) []int {
+	v = strings.TrimSpace(strings.ToLower(v))
+	v = strings.TrimPrefix(v, "pc-")
+	v = strings.TrimPrefix(v, "mobile-")
+	v = strings.TrimPrefix(v, "v")
+	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+		v = v[:idx]
+	}
+	raw := strings.Split(v, ".")
+	out := make([]int, 0, len(raw))
+	for _, p := range raw {
+		n, err := strconv.Atoi(strings.TrimSpace(p))
+		if err != nil {
+			n = 0
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func isNewerVersion(latest, current string) bool {
+	a := parseSemverParts(latest)
+	b := parseSemverParts(current)
+	maxLen := len(a)
+	if len(b) > maxLen {
+		maxLen = len(b)
+	}
+	for i := 0; i < maxLen; i++ {
+		av, bv := 0, 0
+		if i < len(a) {
+			av = a[i]
+		}
+		if i < len(b) {
+			bv = b[i]
+		}
+		if av > bv {
+			return true
+		}
+		if av < bv {
+			return false
+		}
+	}
+	return false
+}
+
 func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
 	if repo == "" {
@@ -999,28 +1045,37 @@ func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) 
 	}
 	if repo == "" {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"current_version": buildVersion,
+			"current_version":  buildVersion,
 			"update_available": false,
-			"message": "GitHub repository metadata is injected automatically on GitHub Actions builds.",
+			"message":          "GitHub repository metadata is injected automatically on GitHub Actions builds.",
 		})
 		return
 	}
-	client := &http.Client{Timeout: 8 * time.Second}
-	req, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases?per_page=15", nil)
+	client := &http.Client{Timeout: 10 * time.Second}
+	req, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases?per_page=30", nil)
 	req.Header.Set("User-Agent", "QuickDrop-LAN-Updater")
+	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := client.Do(req)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Could not reach GitHub: " + err.Error()})
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden {
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": fmt.Sprintf("GitHub API rate limit reached (HTTP 403) while checking %s. Please try again in a few minutes.", repo),
+		})
+		return
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": fmt.Sprintf("GitHub repository %s not found (HTTP 404). Make sure the repository is Public.", repo),
+		})
+		return
+	}
 	if resp.StatusCode != http.StatusOK {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"current_version":  buildVersion,
-			"latest_version":   buildVersion,
-			"update_available": false,
-			"release_url":      "https://github.com/" + repo + "/releases",
-			"message":          "No PC GitHub Release published yet. You are on " + buildVersion + ".",
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": fmt.Sprintf("GitHub API returned HTTP %d for %s.", resp.StatusCode, repo),
 		})
 		return
 	}
@@ -1036,22 +1091,22 @@ func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) 
 	}
 	var rels []ghRelease
 	if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Invalid GitHub response."})
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Invalid GitHub API response."})
 		return
 	}
 	var matched *ghRelease
 	for i := range rels {
-		r := &rels[i]
-		if r.Draft {
+		rel := &rels[i]
+		if rel.Draft {
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(r.TagName), "pc-") {
-			matched = r
+		if strings.HasPrefix(strings.ToLower(rel.TagName), "pc-") {
+			matched = rel
 			break
 		}
-		for _, a := range r.Assets {
+		for _, a := range rel.Assets {
 			if strings.HasSuffix(strings.ToLower(a.Name), ".exe") {
-				matched = r
+				matched = rel
 				break
 			}
 		}
@@ -1064,8 +1119,9 @@ func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) 
 			"current_version":  buildVersion,
 			"latest_version":   buildVersion,
 			"update_available": false,
+			"repo":             repo,
 			"release_url":      "https://github.com/" + repo + "/releases",
-			"message":          "No PC GitHub Release published yet. You are on " + buildVersion + ".",
+			"message":          fmt.Sprintf("No PC GitHub Release found in %s yet (current: %s). Ensure .github/workflows/build-pc.yml is pushed to GitHub.", repo, buildVersion),
 		})
 		return
 	}
@@ -1081,11 +1137,12 @@ func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) 
 			dlURL = a.BrowserDownloadURL
 		}
 	}
-	avail := latest != "" && latest != buildVersion
+	avail := latest != "" && isNewerVersion(latest, buildVersion)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"current_version":  buildVersion,
 		"latest_version":   latest,
 		"update_available": avail,
+		"repo":             repo,
 		"release_url":      dlURL,
 		"message":          fmt.Sprintf("Current: %s • Latest PC: %s", buildVersion, latest),
 	})

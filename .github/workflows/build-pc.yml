@@ -85,10 +85,10 @@ jobs:
           TAG="pc-${VER}"
           EXE="${{ steps.meta.outputs.exe_name }}"
           SETUP="${{ steps.meta.outputs.setup_name }}"
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${SETUP}" "${EXE}" --clobber
+          if gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${SETUP}" "${EXE}" --repo "${{ github.repository }}" --clobber
           else
-            gh release create "${TAG}" "${SETUP}" "${EXE}"               --title "QuickDrop LAN PC ${VER}"               --notes "Automated Windows PC release ${VER} (Setup Installer + Portable EXE)."
+            gh release create "${TAG}" "${SETUP}" "${EXE}" --repo "${{ github.repository }}"               --title "QuickDrop LAN PC ${VER}"               --notes "Automated Windows PC release ${VER} (Setup Installer + Portable EXE)."
           fi
 
       - name: Send Windows Installer Setup & Portable EXE to Telegram

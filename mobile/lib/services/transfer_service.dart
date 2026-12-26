@@ -504,9 +504,32 @@ class TransferService extends ChangeNotifier {
     notifyListeners();
   }
 
+  List<int> _parseSemverParts(String v) {
+    var s = v.trim().toLowerCase();
+    if (s.startsWith('mobile-')) s = s.substring(7);
+    if (s.startsWith('pc-')) s = s.substring(3);
+    if (s.startsWith('v')) s = s.substring(1);
+    final dash = s.indexOf(RegExp(r'[-+]'));
+    if (dash >= 0) s = s.substring(0, dash);
+    return s.split('.').map((p) => int.tryParse(p.trim()) ?? 0).toList();
+  }
+
+  bool _isNewerVersion(String latest, String current) {
+    final a = _parseSemverParts(latest);
+    final b = _parseSemverParts(current);
+    final maxLen = a.length > b.length ? a.length : b.length;
+    for (var i = 0; i < maxLen; i++) {
+      final av = i < a.length ? a[i] : 0;
+      final bv = i < b.length ? b[i] : 0;
+      if (av > bv) return true;
+      if (av < bv) return false;
+    }
+    return false;
+  }
+
   Future<Map<String, dynamic>> checkGitHubUpdate() async {
     const repo = String.fromEnvironment('GITHUB_REPO', defaultValue: '');
-    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.8');
+    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.9');
     if (repo.isEmpty) {
       return {
         'current': currentVer,
@@ -515,17 +538,20 @@ class TransferService extends ChangeNotifier {
       };
     }
     final res = await http.get(
-      Uri.parse('https://api.github.com/repos/$repo/releases?per_page=15'),
-      headers: {'User-Agent': 'QuickDrop-LAN-Mobile'},
-    ).timeout(const Duration(seconds: 8));
+      Uri.parse('https://api.github.com/repos/$repo/releases?per_page=30'),
+      headers: {
+        'User-Agent': 'QuickDrop-LAN-Mobile',
+        'Accept': 'application/vnd.github+json',
+      },
+    ).timeout(const Duration(seconds: 10));
+    if (res.statusCode == 403) {
+      throw Exception('GitHub API rate limit reached (HTTP 403). Try again in a few minutes.');
+    }
+    if (res.statusCode == 404) {
+      throw Exception('GitHub repository $repo not found (HTTP 404). Make sure the repo is Public.');
+    }
     if (res.statusCode != 200) {
-      return {
-        'current': currentVer,
-        'latest': currentVer,
-        'update_available': false,
-        'url': 'https://github.com/$repo/releases',
-        'message': 'No Mobile GitHub Release published yet. Current version: $currentVer.',
-      };
+      throw Exception('GitHub API returned HTTP ${res.statusCode} for $repo.');
     }
     final list = jsonDecode(res.body);
     Map<String, dynamic>? matched;
@@ -547,7 +573,7 @@ class TransferService extends ChangeNotifier {
         'latest': currentVer,
         'update_available': false,
         'url': 'https://github.com/$repo/releases',
-        'message': 'No Mobile GitHub Release published yet. Current version: $currentVer.',
+        'message': 'No Mobile GitHub Release found in $repo yet (current: $currentVer). Ensure .github/workflows/build-mobile.yml is pushed to GitHub.',
       };
     }
     var latest = (matched['tag_name'] ?? '').toString().trim();
@@ -561,7 +587,7 @@ class TransferService extends ChangeNotifier {
         break;
       }
     }
-    final avail = latest.isNotEmpty && latest != currentVer;
+    final avail = latest.isNotEmpty && _isNewerVersion(latest, currentVer);
     return {
       'current': currentVer,
       'latest': latest,
