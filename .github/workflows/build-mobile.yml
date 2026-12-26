@@ -127,11 +127,13 @@ jobs:
                   continue
               s = p.read_text()
               if name.endswith(".kts"):
+                  if "import java.util.Properties" not in s:
+                      s = "import java.util.Properties\n" + s
                   sign_block = "\n".join([
                       '    signingConfigs {',
                       '        create("release") {',
-                      '            val props = java.util.Properties()',
-                      '            props.load(java.io.FileInputStream(rootProject.file("key.properties")))',
+                      '            val props = Properties()',
+                      '            rootProject.file("key.properties").inputStream().use { props.load(it) }',
                       '            storeFile = file(props.getProperty("storeFile"))',
                       '            storePassword = props.getProperty("storePassword")',
                       '            keyAlias = props.getProperty("keyAlias")',

@@ -30,7 +30,7 @@ import (
 )
 
 var (
-	buildVersion = "v1.4.12"
+	buildVersion = "v1.4.13"
 	buildRepo    = ""
 )
 
