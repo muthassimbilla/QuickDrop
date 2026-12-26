@@ -529,7 +529,7 @@ class TransferService extends ChangeNotifier {
 
   Future<Map<String, dynamic>> checkGitHubUpdate() async {
     const repo = String.fromEnvironment('GITHUB_REPO', defaultValue: '');
-    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.9');
+    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.10');
     if (repo.isEmpty) {
       return {
         'current': currentVer,
@@ -537,6 +537,49 @@ class TransferService extends ChangeNotifier {
         'message': 'You are running $currentVer. GitHub repository link is injected automatically on GitHub Actions builds.',
       };
     }
+
+    // Primary: GitHub Releases Atom feed (zero API rate limit, works on shared/CGNAT IPs)
+    try {
+      final atomRes = await http.get(
+        Uri.parse('https://github.com/$repo/releases.atom'),
+        headers: {
+          'User-Agent': 'QuickDrop-LAN-Mobile',
+          'Accept': 'application/atom+xml, application/xml, text/xml',
+        },
+      ).timeout(const Duration(seconds: 10));
+      if (atomRes.statusCode == 200) {
+        final matches = RegExp(r'/releases/tag/([^"\s<]+)').allMatches(atomRes.body);
+        String? foundTag;
+        for (final m in matches) {
+          final tag = (m.group(1) ?? '').trim();
+          if (tag.toLowerCase().startsWith('mobile-')) {
+            foundTag = tag;
+            break;
+          }
+        }
+        if (foundTag == null) {
+          return {
+            'current': currentVer,
+            'latest': currentVer,
+            'update_available': false,
+            'url': 'https://github.com/$repo/releases',
+            'message': 'No Mobile GitHub Release found in $repo yet (current: $currentVer). Ensure .github/workflows/build-mobile.yml is pushed to GitHub.',
+          };
+        }
+        final latest = foundTag.substring(7);
+        final dlUrl = 'https://github.com/$repo/releases/download/$foundTag/QuickDrop-Mobile-$latest-release.apk';
+        final avail = latest.isNotEmpty && _isNewerVersion(latest, currentVer);
+        return {
+          'current': currentVer,
+          'latest': latest,
+          'update_available': avail,
+          'url': dlUrl,
+          'message': 'Current: $currentVer • Latest Mobile: $latest',
+        };
+      }
+    } catch (_) {}
+
+    // Fallback: GitHub REST API
     final res = await http.get(
       Uri.parse('https://api.github.com/repos/$repo/releases?per_page=30'),
       headers: {

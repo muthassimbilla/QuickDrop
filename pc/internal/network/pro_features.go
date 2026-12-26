@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"html"
 	"io"
@@ -29,7 +30,7 @@ import (
 )
 
 var (
-	buildVersion = "v1.4.9"
+	buildVersion = "v1.4.10"
 	buildRepo    = ""
 )
 
@@ -1038,6 +1039,51 @@ func isNewerVersion(latest, current string) bool {
 	return false
 }
 
+func fetchLatestPCReleaseFromAtom(client *http.Client, repo string) (latest, dlURL string, found bool, err error) {
+	req, _ := http.NewRequest(http.MethodGet, "https://github.com/"+repo+"/releases.atom", nil)
+	req.Header.Set("User-Agent", "QuickDrop-LAN-Updater")
+	req.Header.Set("Accept", "application/atom+xml, application/xml, text/xml")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", false, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	type atomLink struct {
+		Href string `xml:"href,attr"`
+	}
+	type atomEntry struct {
+		Title string     `xml:"title"`
+		Links []atomLink `xml:"link"`
+	}
+	type atomFeed struct {
+		Entries []atomEntry `xml:"entry"`
+	}
+	var feed atomFeed
+	if err := xml.NewDecoder(resp.Body).Decode(&feed); err != nil {
+		return "", "", false, err
+	}
+	for _, entry := range feed.Entries {
+		for _, lk := range entry.Links {
+			const marker = "/releases/tag/"
+			idx := strings.Index(lk.Href, marker)
+			if idx < 0 {
+				continue
+			}
+			tag := strings.TrimSpace(lk.Href[idx+len(marker):])
+			if strings.HasPrefix(strings.ToLower(tag), "pc-") {
+				ver := strings.TrimPrefix(tag, "pc-")
+				ver = strings.TrimPrefix(ver, "PC-")
+				direct := "https://github.com/" + repo + "/releases/download/" + tag + "/QuickDrop-PC-Setup-" + ver + ".exe"
+				return ver, direct, true, nil
+			}
+		}
+	}
+	return "", "", false, nil
+}
+
 func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
 	if repo == "" {
@@ -1052,6 +1098,33 @@ func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
+
+	// Primary: GitHub Releases Atom feed (zero API rate limit, works on shared/CGNAT IPs)
+	if latest, dlURL, found, atomErr := fetchLatestPCReleaseFromAtom(client, repo); atomErr == nil {
+		if !found {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"current_version":  buildVersion,
+				"latest_version":   buildVersion,
+				"update_available": false,
+				"repo":             repo,
+				"release_url":      "https://github.com/" + repo + "/releases",
+				"message":          fmt.Sprintf("No PC GitHub Release found in %s yet (current: %s). Ensure .github/workflows/build-pc.yml is pushed to GitHub.", repo, buildVersion),
+			})
+			return
+		}
+		avail := latest != "" && isNewerVersion(latest, buildVersion)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"current_version":  buildVersion,
+			"latest_version":   latest,
+			"update_available": avail,
+			"repo":             repo,
+			"release_url":      dlURL,
+			"message":          fmt.Sprintf("Current: %s • Latest PC: %s", buildVersion, latest),
+		})
+		return
+	}
+
+	// Fallback: GitHub REST API
 	req, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases?per_page=30", nil)
 	req.Header.Set("User-Agent", "QuickDrop-LAN-Updater")
 	req.Header.Set("Accept", "application/vnd.github+json")
