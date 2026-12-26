@@ -111,13 +111,60 @@ jobs:
           PYEOF
 
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.jks
+            echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > android/app/release.jks
             cat > android/key.properties << EOF
           storePassword=$KEYSTORE_PASSWORD
           keyPassword=$KEY_PASSWORD
           keyAlias=$KEY_ALIAS
           storeFile=release.jks
           EOF
+            python3 - << 'SIGNPY'
+          from pathlib import Path
+          import re
+          for name in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
+              p = Path(name)
+              if not p.exists():
+                  continue
+              s = p.read_text()
+              if name.endswith(".kts"):
+                  sign_block = "\n".join([
+                      '    signingConfigs {',
+                      '        create("release") {',
+                      '            val props = java.util.Properties()',
+                      '            props.load(java.io.FileInputStream(rootProject.file("key.properties")))',
+                      '            storeFile = file(props.getProperty("storeFile"))',
+                      '            storePassword = props.getProperty("storePassword")',
+                      '            keyAlias = props.getProperty("keyAlias")',
+                      '            keyPassword = props.getProperty("keyPassword")',
+                      '        }',
+                      '    }',
+                      '    buildTypes {',
+                  ])
+                  if 'create("release")' not in s:
+                      s = s.replace("    buildTypes {", sign_block, 1)
+                  s = s.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
+              else:
+                  sign_block = "\n".join([
+                      '    signingConfigs {',
+                      '        release {',
+                      '            def props = new Properties()',
+                      '            props.load(new FileInputStream(rootProject.file("key.properties")))',
+                      '            storeFile file(props.getProperty("storeFile"))',
+                      '            storePassword props.getProperty("storePassword")',
+                      '            keyAlias props.getProperty("keyAlias")',
+                      '            keyPassword props.getProperty("keyPassword")',
+                      '        }',
+                      '    }',
+                      '    buildTypes {',
+                  ])
+                  if "signingConfigs {" not in s:
+                      s = s.replace("    buildTypes {", sign_block, 1)
+                  s = re.sub(r"signingConfig\s*=?\s*signingConfigs\.debug", "signingConfig signingConfigs.release", s)
+              p.write_text(s)
+          SIGNPY
+            echo "apk_sign_status=Signed (Release Keystore)" >> $GITHUB_ENV
+          else
+            echo "apk_sign_status=Debug Key (Add KEYSTORE_* Secrets for direct updates)" >> $GITHUB_ENV
           fi
 
       - name: Build Slim 64-bit Release APK (arm64 + Unbundled MLKit — ~65% Smaller Size)
@@ -154,6 +201,7 @@ jobs:
           APK="${{ steps.meta.outputs.apk_name }}"
           CAPTION="Project: QuickDrop LAN (Android)
           Version: ${VER}
+          Signing: ${apk_sign_status}
           File: ${APK}
           Status: Ultra-Fast Release APK Build Successful"
           curl -s -F "chat_id=${TELEGRAM_CHAT_ID}" -F "caption=${CAPTION}" -F "document=@${APK}" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"

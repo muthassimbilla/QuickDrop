@@ -1685,14 +1685,17 @@ table.idm-table td {
 .perm-lbl { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 
 /* MODERN WINDOWS 11 SETTINGS */
-.set-stack { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 18px; }
+.set-stack { width: 100%; display: flex; flex-direction: column; gap: 12px; padding-bottom: 18px; }
+.set-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.set-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+@media (max-width: 860px) { .set-cols { grid-template-columns: 1fr; } }
 .set-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
   padding: 14px 16px; display: flex; flex-direction: column; gap: 4px;
 }
 .set-card h4 { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); margin: 0 0 6px; }
-.set-fields-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-@media (max-width: 680px) { .set-fields-2 { grid-template-columns: 1fr; } }
+.set-fields-3 { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 10px; }
+@media (max-width: 860px) { .set-fields-3 { grid-template-columns: 1fr; } }
 .field label { display: block; font-size: 11.5px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
 .field input[type=text], .field select {
   width: 100%; height: 32px; padding: 0 10px; border-radius: 6px;
@@ -1870,11 +1873,11 @@ table.idm-table td {
       </div>
       <div class="tree-item" data-nav="devices" onclick="switchTab('devices');loadNearbyPCs()">
         <svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>
-        <span>Paired Devices</span><span class="tree-cnt" id="c-devs">0</span>
+        <span>Devices</span><span class="tree-cnt" id="c-devs">0</span>
       </div>
       <div class="tree-item" data-nav="clipboard" onclick="switchTab('clipboard')">
         <svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
-        <span>Clipboard Vault</span><span class="tree-cnt" id="c-clip">0</span>
+        <span>Clipboard</span><span class="tree-cnt" id="c-clip">0</span>
       </div>
       <div class="tree-item" data-nav="settings" onclick="switchTab('settings')">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3"/></svg>
@@ -1951,7 +1954,7 @@ table.idm-table td {
       <!-- PANE 2: PAIRED DEVICES -->
       <div id="pane-devices" class="pane">
         <div class="pane-bar">
-          <span class="pane-title">Paired Devices (PCs &amp; Phones)</span>
+          <span class="pane-title">Devices (PCs &amp; Phones)</span>
           <div style="display:flex;gap:8px;">
             <button class="btn sec xs" id="hubBubbleBtn" onclick="openBubble()">Show Floating Drop</button>
             <button class="btn sec xs" onclick="loadNearbyPCs()">Refresh PCs</button>
@@ -1967,7 +1970,7 @@ table.idm-table td {
       <!-- PANE 3: CLIPBOARD VAULT -->
       <div id="pane-clipboard" class="pane">
         <div class="pane-bar">
-          <span class="pane-title">Clipboard Vault (Last 30 Items)</span>
+          <span class="pane-title">Clipboard (Last 30 Items)</span>
           <div style="display:flex;gap:8px;">
             <button class="btn xs" onclick="previewAndSendClipboard()">Send PC Clipboard</button>
             <button class="btn sec xs" onclick="clearClipboardHistory()">Clear History</button>
@@ -1994,7 +1997,7 @@ table.idm-table td {
           <div class="set-stack">
             <div class="set-card">
               <h4>General &amp; Storage</h4>
-              <div class="set-fields-2">
+              <div class="set-fields-3">
                 <div class="field">
                   <label>PC Display Name</label>
                   <input type="text" id="s_device_name" placeholder="My Windows PC">
@@ -2007,82 +2010,88 @@ table.idm-table td {
                     <option value="skip">Skip Duplicate</option>
                   </select>
                 </div>
-              </div>
-              <div class="field" style="margin-top:8px;margin-bottom:0;">
-                <label>Receive Folder Path</label>
-                <input type="text" id="s_save_dir">
-              </div>
-            </div>
-
-            <div class="set-card">
-              <h4>Transfers &amp; Receiving</h4>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Global Auto-Accept</div><div class="chk-sub">Receive files automatically from trusted paired phones &amp; PCs</div></div>
-                <label class="sw"><input type="checkbox" id="s_global_auto_accept"><span class="sw-track"></span></label>
-              </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Auto-Organize Received Files</div><div class="chk-sub">Sort incoming files into Photos, Videos, Documents &amp; Programs folders</div></div>
-                <label class="sw"><input type="checkbox" id="s_auto_organize"><span class="sw-track"></span></label>
-              </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Keep PC Awake During Transfers</div><div class="chk-sub">Prevent Windows sleep while large files or folders are transferring</div></div>
-                <label class="sw"><input type="checkbox" id="s_keep_awake"><span class="sw-track"></span></label>
+                <div class="field">
+                  <label>Receive Folder Path</label>
+                  <input type="text" id="s_save_dir">
+                </div>
               </div>
             </div>
 
-            <div class="set-card">
-              <h4>Clipboard &amp; Links</h4>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Auto Two-Way Clipboard Sync</div><div class="chk-sub">Automatically sync Ctrl+C text to online paired devices in real time</div></div>
-                <label class="sw"><input type="checkbox" id="s_auto_sync_clipboard"><span class="sw-track"></span></label>
-              </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Auto-Copy Received Clipboard</div><div class="chk-sub">Copy incoming text &amp; screenshots directly to your Windows clipboard</div></div>
-                <label class="sw"><input type="checkbox" id="s_auto_copy_text"><span class="sw-track"></span></label>
-              </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Auto-Open Received Links</div><div class="chk-sub">Open incoming http/https URLs automatically in your default browser</div></div>
-                <label class="sw"><input type="checkbox" id="s_auto_open_links"><span class="sw-track"></span></label>
-              </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Save Clipboard History Vault</div><div class="chk-sub">Keep the last 30 sent &amp; received clipboard items for quick reuse</div></div>
-                <label class="sw"><input type="checkbox" id="s_save_clipboard_history"><span class="sw-track"></span></label>
-              </div>
-            </div>
+            <div class="set-cols">
+              <div class="set-col">
+                <div class="set-card">
+                  <h4>Transfers &amp; Receiving</h4>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Global Auto-Accept</div><div class="chk-sub">Receive files automatically from trusted paired devices</div></div>
+                    <label class="sw"><input type="checkbox" id="s_global_auto_accept"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Auto-Organize Received Files</div><div class="chk-sub">Sort incoming files into Photos, Videos, Documents &amp; Programs</div></div>
+                    <label class="sw"><input type="checkbox" id="s_auto_organize"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Keep PC Awake During Transfers</div><div class="chk-sub">Prevent Windows sleep while large files or folders transfer</div></div>
+                    <label class="sw"><input type="checkbox" id="s_keep_awake"><span class="sw-track"></span></label>
+                  </div>
+                </div>
 
-            <div class="set-card">
-              <h4>Windows Integration &amp; Permissions</h4>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Start Automatically with Windows</div><div class="chk-sub">Run silently in the System Tray on Windows startup</div></div>
-                <label class="sw"><input type="checkbox" id="s_start_with_windows"><span class="sw-track"></span></label>
+                <div class="set-card">
+                  <h4>Clipboard &amp; Links</h4>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Auto Two-Way Clipboard Sync</div><div class="chk-sub">Sync Ctrl+C text to online paired devices in real time</div></div>
+                    <label class="sw"><input type="checkbox" id="s_auto_sync_clipboard"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Auto-Copy Received Clipboard</div><div class="chk-sub">Copy incoming text &amp; screenshots to Windows clipboard</div></div>
+                    <label class="sw"><input type="checkbox" id="s_auto_copy_text"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Auto-Open Received Links</div><div class="chk-sub">Open incoming http/https URLs in your default browser</div></div>
+                    <label class="sw"><input type="checkbox" id="s_auto_open_links"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Save Clipboard History</div><div class="chk-sub">Keep the last 30 sent &amp; received clipboard items</div></div>
+                    <label class="sw"><input type="checkbox" id="s_save_clipboard_history"><span class="sw-track"></span></label>
+                  </div>
+                </div>
               </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Explorer Right-Click Menu</div><div class="chk-sub">Add "Send via QuickDrop LAN" to Windows File Explorer context menu</div></div>
-                <label class="sw"><input type="checkbox" id="s_context_menu"><span class="sw-track"></span></label>
-              </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Show Floating Drop Bubble</div><div class="chk-sub">Keep a compact always-on-top drag-and-drop bubble on your desktop</div></div>
-                <label class="sw"><input type="checkbox" id="s_floating_bubble"><span class="sw-track"></span></label>
-              </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Allow Phone Remote Control</div><div class="chk-sub">Let trusted phones control PC volume, media playback, and screen lock</div></div>
-                <label class="sw"><input type="checkbox" id="s_allow_remote_control"><span class="sw-track"></span></label>
-              </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Allow Phone Screenshot Requests</div><div class="chk-sub">Let trusted phones capture and pull a PC screenshot over LAN</div></div>
-                <label class="sw"><input type="checkbox" id="s_allow_screenshot"><span class="sw-track"></span></label>
-              </div>
-            </div>
 
-            <div class="set-card">
-              <h4>Network &amp; App Updates</h4>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Windows Firewall Rules</div><div class="chk-sub">Repair TCP 53317 &amp; UDP 53318 LAN discovery rules if devices cannot connect</div></div>
-                <button class="btn sec xs" onclick="fixFirewall()">Fix Firewall</button>
-              </div>
-              <div class="chk-row">
-                <div class="chk-info"><div class="chk-title">Software Updates (GitHub)</div><div class="chk-sub">QuickDrop LAN PC v1.4.8 &bull; Check for latest Windows Setup release</div></div>
-                <button class="btn xs" onclick="checkUpdates()">Check Updates</button>
+              <div class="set-col">
+                <div class="set-card">
+                  <h4>Windows Integration &amp; Permissions</h4>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Start Automatically with Windows</div><div class="chk-sub">Run silently in the System Tray on Windows startup</div></div>
+                    <label class="sw"><input type="checkbox" id="s_start_with_windows"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Explorer Right-Click Menu</div><div class="chk-sub">Add "Send via QuickDrop LAN" to File Explorer menu</div></div>
+                    <label class="sw"><input type="checkbox" id="s_context_menu"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Show Floating Drop Bubble</div><div class="chk-sub">Keep a compact always-on-top drop bubble on desktop</div></div>
+                    <label class="sw"><input type="checkbox" id="s_floating_bubble"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Allow Phone Remote Control</div><div class="chk-sub">Let trusted phones control volume, media &amp; screen lock</div></div>
+                    <label class="sw"><input type="checkbox" id="s_allow_remote_control"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Allow Phone Screenshot Requests</div><div class="chk-sub">Let trusted phones capture and pull a PC screenshot</div></div>
+                    <label class="sw"><input type="checkbox" id="s_allow_screenshot"><span class="sw-track"></span></label>
+                  </div>
+                </div>
+
+                <div class="set-card">
+                  <h4>Network &amp; App Updates</h4>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Windows Firewall Rules</div><div class="chk-sub">Repair TCP 53317 &amp; UDP 53318 rules if devices cannot connect</div></div>
+                    <button class="btn sec xs" onclick="fixFirewall()">Fix Firewall</button>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Software Updates (GitHub)</div><div class="chk-sub">Check for the latest Windows Setup release</div></div>
+                    <button class="btn xs" onclick="checkUpdates()">Check Updates</button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
