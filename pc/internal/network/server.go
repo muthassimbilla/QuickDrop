@@ -1858,7 +1858,7 @@ table.idm-table td {
         <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
         <span>Phone Files</span>
       </div>
-      <div class="tree-item" data-nav="devices" onclick="switchTab('devices')">
+      <div class="tree-item" data-nav="devices" onclick="switchTab('devices');loadNearbyPCs()">
         <svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>
         <span>Paired Devices</span><span class="tree-cnt" id="c-devs">0</span>
       </div>
@@ -1941,13 +1941,17 @@ table.idm-table td {
       <!-- PANE 2: PAIRED DEVICES -->
       <div id="pane-devices" class="pane">
         <div class="pane-bar">
-          <span class="pane-title">Paired Devices &amp; Permissions</span>
+          <span class="pane-title">Paired Devices (PCs &amp; Phones)</span>
           <div style="display:flex;gap:8px;">
             <button class="btn sec xs" id="hubBubbleBtn" onclick="openBubble()">Show Floating Drop</button>
-            <button class="btn xs" onclick="openQR()">+ Pair New Phone (QR)</button>
+            <button class="btn sec xs" onclick="loadNearbyPCs()">Refresh PCs</button>
+            <button class="btn xs" onclick="openQR()">+ Pair Phone (QR)</button>
           </div>
         </div>
-        <div class="pane-body" id="devicesList"></div>
+        <div class="pane-body">
+          <div id="pcPairBox" class="card-row" style="margin-bottom:12px;"></div>
+          <div id="devicesList"></div>
+        </div>
       </div>
 
       <!-- PANE 3: CLIPBOARD VAULT -->
@@ -2295,11 +2299,11 @@ async function loadState() {
 
     const dBox = document.getElementById('devicesList');
     if (!devs.length) {
-      dBox.innerHTML = '<div class="empty"><strong>No paired phones yet</strong>Click <b>+ Pair New Phone (QR)</b> above and scan with QuickDrop Mobile.</div>';
+      dBox.innerHTML = '<div class="empty"><strong>No paired devices yet</strong>Connect another PC above or click <b>+ Pair Phone (QR)</b>.</div>';
     } else {
       dBox.innerHTML = devs.map(d =>
         '<div class="card-row">' +
-          '<div class="dev-top"><div><strong>' + escapeHtml(d.name) + '</strong>' +
+          '<div class="dev-top"><div><span class="type-tag" style="margin-right:6px;background:var(--accent-soft);color:var(--accent);">' + (d.device_type === 'pc' ? 'PC' : 'PHONE') + '</span><strong>' + escapeHtml(d.name) + '</strong>' +
             '<span class="pill ' + (d.online ? 'on' : 'off') + '">' + (d.online ? 'Online' : 'Offline') + '</span>' +
             '<div class="dev-sub">' + escapeHtml(d.last_ip || 'Auto-detect via LAN') + '</div></div>' +
             '<button class="btn danger xs" onclick="removeDev(\'' + d.id + '\')">Remove</button></div>' +
@@ -2680,6 +2684,58 @@ async function checkUpdates() {
     if (ok) fetch('/local/api/open-url', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: d.release_url }) });
   } else {
     showPopup('Up to Date', d.message || ('You are running ' + (d.current_version || 'the latest version') + '.'));
+  }
+}
+
+async function loadNearbyPCs() {
+  const box = document.getElementById('pcPairBox');
+  if (!box) return;
+  try {
+    const r = await fetch('/local/api/nearby-pcs');
+    const d = await r.json();
+    const myInfo = escapeHtml(d.my_ip || '') + ':' + (d.my_port || 53317) + ' &bull; Code: <strong>' + escapeHtml(d.my_pair_token || '') + '</strong>';
+    const near = d.nearby_pcs || [];
+    const nearHtml = near.length
+      ? '<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">' + near.map(p =>
+          '<div class="clip-item"><span class="type-tag" style="background:rgba(16,185,129,0.16);color:var(--emerald);">PC</span>' +
+          '<div class="clip-text"><div class="clip-val">' + escapeHtml(p.device_name || 'QuickDrop PC') + '</div><div class="clip-meta">' + escapeHtml(p.ip) + ':' + p.port + ' &bull; Nearby on LAN</div></div>' +
+          '<button class="btn xs" onclick="promptPairPC(\'' + encodeURIComponent(p.ip) + '\',' + p.port + ',\'' + encodeURIComponent(p.device_name || 'PC') + '\')">Pair PC</button></div>'
+        ).join('') + '</div>'
+      : '<div style="font-size:11.5px;color:var(--muted);margin-top:6px;">Open QuickDrop on another PC on the same Wi-Fi/LAN to detect it automatically, or enter its IP &amp; Pair Code below.</div>';
+
+    box.innerHTML =
+      '<div class="dev-top"><div><strong>PC-to-PC Direct Pairing</strong><div class="dev-sub">This PC: ' + myInfo + '</div></div>' +
+      '<button class="btn sec xs" onclick="copyClipText(\'' + escapeHtml(d.my_pair_token || '') + '\')">Copy My Code</button></div>' +
+      nearHtml +
+      '<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">' +
+        '<input id="pcIpInp" type="text" placeholder="Other PC IP (e.g. 192.168.1.12)" style="flex:1;min-width:150px;height:30px;padding:0 9px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:12px;">' +
+        '<input id="pcCodeInp" type="text" placeholder="Other PC Pair Code" style="flex:1;min-width:140px;height:30px;padding:0 9px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:12px;">' +
+        '<button class="btn xs" style="height:30px;" onclick="pairPCManual()">Connect PC</button>' +
+      '</div>';
+  } catch {}
+}
+async function promptPairPC(ipEnc, port, nameEnc) {
+  const ip = decodeURIComponent(ipEnc);
+  const name = decodeURIComponent(nameEnc);
+  const code = await showPopup('Pair with ' + name, 'Enter the Pair Code shown on ' + name + ' (' + ip + '):', { input: true, placeholder: 'Paste Pair Code here...', confirmLabel: 'Pair PC' });
+  if (!code || !code.trim()) return;
+  await doPairPC(ip, port, code.trim());
+}
+async function pairPCManual() {
+  const ip = (document.getElementById('pcIpInp').value || '').trim();
+  const code = (document.getElementById('pcCodeInp').value || '').trim();
+  if (!ip || !code) return showPopup('Missing Info', 'Enter both the target PC IP address and its Pair Code.');
+  await doPairPC(ip, 53317, code);
+}
+async function doPairPC(ip, port, pair_token) {
+  const r = await fetch('/local/api/pair-pc', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ ip, port, pair_token }) });
+  const d = await r.json().catch(()=>({}));
+  if (r.ok) {
+    loadState();
+    loadNearbyPCs();
+    showPopup('PC Paired', 'Connected two-way with ' + ((d.device && d.device.name) || ip) + '! Select it in the top dropdown to send files.');
+  } else {
+    showPopup('PC Pairing Failed', d.error || 'Could not pair with target PC.');
   }
 }
 

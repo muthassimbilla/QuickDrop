@@ -2,6 +2,7 @@ package network
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -21,12 +22,13 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 
+	"quickdrop-pc/internal/config"
 	"quickdrop-pc/internal/platform"
 	"quickdrop-pc/internal/storage"
 )
 
 var (
-	buildVersion = "v1.4.3"
+	buildVersion = "v1.4.6"
 	buildRepo    = ""
 )
 
@@ -96,6 +98,10 @@ func (s *Server) registerProRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/local/api/phone/list", s.handleLocalPhoneList)
 	mux.HandleFunc("/local/api/phone/pull", s.handleLocalPhonePull)
 
+
+	// PC-to-PC Direct Pairing
+	mux.HandleFunc("/local/api/nearby-pcs", s.handleLocalNearbyPCs)
+	mux.HandleFunc("/local/api/pair-pc", s.handleLocalPairPC)
 
 	// GitHub Auto-Update Checker
 	mux.HandleFunc("/local/api/check-update", s.handleLocalCheckUpdate)
@@ -810,7 +816,7 @@ func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	client := &http.Client{Timeout: 8 * time.Second}
-	req, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+	req, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases?per_page=15", nil)
 	req.Header.Set("User-Agent", "QuickDrop-LAN-Updater")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -818,33 +824,80 @@ func (s *Server) handleLocalCheckUpdate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode != http.StatusOK {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"current_version":  buildVersion,
 			"latest_version":   buildVersion,
 			"update_available": false,
-			"release_url":      "https://github.com/" + repo + "/actions",
-			"message":          "No GitHub Release published yet. You are on " + buildVersion + ".",
+			"release_url":      "https://github.com/" + repo + "/releases",
+			"message":          "No PC GitHub Release published yet. You are on " + buildVersion + ".",
 		})
 		return
 	}
-	var rel struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-		Name    string `json:"name"`
+	type ghAsset struct {
+		Name               string `json:"name"`
+		BrowserDownloadURL string `json:"browser_download_url"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+	type ghRelease struct {
+		TagName string    `json:"tag_name"`
+		HTMLURL string    `json:"html_url"`
+		Draft   bool      `json:"draft"`
+		Assets  []ghAsset `json:"assets"`
+	}
+	var rels []ghRelease
+	if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Invalid GitHub response."})
 		return
 	}
-	latest := strings.TrimSpace(rel.TagName)
+	var matched *ghRelease
+	for i := range rels {
+		r := &rels[i]
+		if r.Draft {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(r.TagName), "pc-") {
+			matched = r
+			break
+		}
+		for _, a := range r.Assets {
+			if strings.HasSuffix(strings.ToLower(a.Name), ".exe") {
+				matched = r
+				break
+			}
+		}
+		if matched != nil {
+			break
+		}
+	}
+	if matched == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"current_version":  buildVersion,
+			"latest_version":   buildVersion,
+			"update_available": false,
+			"release_url":      "https://github.com/" + repo + "/releases",
+			"message":          "No PC GitHub Release published yet. You are on " + buildVersion + ".",
+		})
+		return
+	}
+	latest := strings.TrimPrefix(strings.TrimSpace(matched.TagName), "pc-")
+	dlURL := matched.HTMLURL
+	for _, a := range matched.Assets {
+		low := strings.ToLower(a.Name)
+		if strings.Contains(low, "setup") && strings.HasSuffix(low, ".exe") && a.BrowserDownloadURL != "" {
+			dlURL = a.BrowserDownloadURL
+			break
+		}
+		if strings.HasSuffix(low, ".exe") && a.BrowserDownloadURL != "" && dlURL == matched.HTMLURL {
+			dlURL = a.BrowserDownloadURL
+		}
+	}
 	avail := latest != "" && latest != buildVersion
 	writeJSON(w, http.StatusOK, map[string]any{
 		"current_version":  buildVersion,
 		"latest_version":   latest,
 		"update_available": avail,
-		"release_url":      rel.HTMLURL,
-		"message":          fmt.Sprintf("Current: %s • Latest: %s", buildVersion, latest),
+		"release_url":      dlURL,
+		"message":          fmt.Sprintf("Current: %s • Latest PC: %s", buildVersion, latest),
 	})
 }
 
@@ -861,4 +914,137 @@ func (s *Server) handleLocalOpenURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "opened"})
+}
+
+// ---------------------------------------------------------------------------
+// 7. PC-to-PC Direct Pairing (Auto-Discovered Nearby PCs + Manual IP & Code)
+// ---------------------------------------------------------------------------
+func (s *Server) handleLocalNearbyPCs(w http.ResponseWriter, r *http.Request) {
+	c := s.cfg.Get()
+	ips := GetLocalIPs()
+	myIP := "127.0.0.1"
+	if len(ips) > 0 {
+		myIP = ips[0]
+	}
+	peers := s.discovery.OnlinePeers()
+	type nearbyPC struct {
+		DeviceID   string `json:"device_id"`
+		DeviceName string `json:"device_name"`
+		IP         string `json:"ip"`
+		Port       int    `json:"port"`
+	}
+	nearby := make([]nearbyPC, 0)
+	for id, p := range peers {
+		if id == c.DeviceID {
+			continue
+		}
+		if _, already := c.TrustedDevices[id]; already {
+			continue
+		}
+		if p.DeviceType == "pc" {
+			nearby = append(nearby, nearbyPC{
+				DeviceID:   p.DeviceID,
+				DeviceName: p.DeviceName,
+				IP:         p.IP,
+				Port:       p.Port,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"my_name":       c.DeviceName,
+		"my_ip":         myIP,
+		"my_port":       c.Port,
+		"my_pair_token": c.PairToken,
+		"nearby_pcs":    nearby,
+	})
+}
+
+func (s *Server) handleLocalPairPC(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed."})
+		return
+	}
+	var req struct {
+		IP        string `json:"ip"`
+		Port      int    `json:"port"`
+		PairToken string `json:"pair_token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid pairing request."})
+		return
+	}
+	req.IP = strings.TrimSpace(req.IP)
+	req.PairToken = strings.TrimSpace(req.PairToken)
+	if req.Port <= 0 {
+		req.Port = 53317
+	}
+	if req.IP == "" || req.PairToken == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Target PC IP address and Pair Code are required."})
+		return
+	}
+
+	c := s.cfg.Get()
+	payload, _ := json.Marshal(map[string]any{
+		"pair_token":  req.PairToken,
+		"device_id":   c.DeviceID,
+		"device_name": c.DeviceName,
+		"device_type": "pc",
+		"port":        c.Port,
+	})
+	client := &http.Client{Timeout: 6 * time.Second}
+	resp, err := client.Post(fmt.Sprintf("http://%s:%d/api/pair", req.IP, req.Port), "application/json", bytes.NewReader(payload))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Cannot reach target PC. Check IP, Wi-Fi/LAN, and Windows Firewall."})
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&errBody)
+		msg := errBody.Error
+		if msg == "" {
+			msg = fmt.Sprintf("Pairing rejected (HTTP %d). Check Pair Code.", resp.StatusCode)
+		}
+		writeJSON(w, resp.StatusCode, map[string]string{"error": msg})
+		return
+	}
+
+	var res struct {
+		DeviceID   string `json:"device_id"`
+		DeviceName string `json:"device_name"`
+		AuthToken  string `json:"auth_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil || res.DeviceID == "" || res.AuthToken == "" {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Invalid pairing response from target PC."})
+		return
+	}
+	if res.DeviceID == c.DeviceID {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Cannot pair this PC with itself."})
+		return
+	}
+	if res.DeviceName == "" {
+		res.DeviceName = "QuickDrop PC"
+	}
+
+	dev := config.TrustedDevice{
+		ID:                res.DeviceID,
+		Name:              res.DeviceName,
+		DeviceType:        "pc",
+		Token:             res.AuthToken,
+		Trusted:           true,
+		RemoteAllowed:     false,
+		ScreenshotAllowed: true,
+		LastIP:            req.IP,
+		LastPort:          req.Port,
+	}
+	if err := s.cfg.UpsertDevice(dev); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save paired PC."})
+		return
+	}
+	platform.ShowNotification("PC Paired Successfully", fmt.Sprintf("Connected two-way with %s (%s).", res.DeviceName, req.IP))
+	s.broadcast(map[string]any{"type": "paired", "device": dev})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "paired", "device": dev})
 }

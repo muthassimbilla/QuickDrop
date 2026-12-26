@@ -506,7 +506,7 @@ class TransferService extends ChangeNotifier {
 
   Future<Map<String, dynamic>> checkGitHubUpdate() async {
     const repo = String.fromEnvironment('GITHUB_REPO', defaultValue: '');
-    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.3');
+    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.6');
     if (repo.isEmpty) {
       return {
         'current': currentVer,
@@ -515,28 +515,59 @@ class TransferService extends ChangeNotifier {
       };
     }
     final res = await http.get(
-      Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
+      Uri.parse('https://api.github.com/repos/$repo/releases?per_page=15'),
       headers: {'User-Agent': 'QuickDrop-LAN-Mobile'},
     ).timeout(const Duration(seconds: 8));
-    if (res.statusCode == 404) {
+    if (res.statusCode != 200) {
       return {
         'current': currentVer,
         'latest': currentVer,
         'update_available': false,
-        'url': 'https://github.com/$repo/actions',
-        'message': 'No GitHub Release published yet. Current version: $currentVer.',
+        'url': 'https://github.com/$repo/releases',
+        'message': 'No Mobile GitHub Release published yet. Current version: $currentVer.',
       };
     }
-    final data = jsonDecode(res.body);
-    final latest = (data['tag_name'] ?? '').toString().trim();
-    final url = (data['html_url'] ?? '').toString();
+    final list = jsonDecode(res.body);
+    Map<String, dynamic>? matched;
+    if (list is List) {
+      for (final item in list) {
+        if (item is! Map<String, dynamic> || item['draft'] == true) continue;
+        final tag = (item['tag_name'] ?? '').toString().toLowerCase();
+        final assets = (item['assets'] as List? ?? []);
+        final hasApk = assets.any((a) => (a['name'] ?? '').toString().toLowerCase().endsWith('.apk'));
+        if (tag.startsWith('mobile-') || hasApk) {
+          matched = item;
+          break;
+        }
+      }
+    }
+    if (matched == null) {
+      return {
+        'current': currentVer,
+        'latest': currentVer,
+        'update_available': false,
+        'url': 'https://github.com/$repo/releases',
+        'message': 'No Mobile GitHub Release published yet. Current version: $currentVer.',
+      };
+    }
+    var latest = (matched['tag_name'] ?? '').toString().trim();
+    if (latest.startsWith('mobile-')) latest = latest.substring(7);
+    String url = (matched['html_url'] ?? '').toString();
+    for (final a in (matched['assets'] as List? ?? [])) {
+      final name = (a['name'] ?? '').toString().toLowerCase();
+      final dl = (a['browser_download_url'] ?? '').toString();
+      if (name.endsWith('.apk') && dl.isNotEmpty) {
+        url = dl;
+        break;
+      }
+    }
     final avail = latest.isNotEmpty && latest != currentVer;
     return {
       'current': currentVer,
       'latest': latest,
       'update_available': avail,
       'url': url,
-      'message': 'Current: $currentVer • Latest: $latest',
+      'message': 'Current: $currentVer • Latest Mobile: $latest',
     };
   }
 }

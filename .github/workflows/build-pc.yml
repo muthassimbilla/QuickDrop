@@ -10,7 +10,7 @@ on:
 
 permissions:
   actions: write
-  contents: read
+  contents: write
 
 jobs:
   build-pc:
@@ -74,6 +74,21 @@ jobs:
             echo "sign_status=Signed (Self-Signed)" >> $GITHUB_ENV
           else
             echo "sign_status=Unsigned (Optional WIN_CERT_BASE64 not set)" >> $GITHUB_ENV
+          fi
+
+      - name: Publish GitHub Release (For In-App Auto-Update)
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          TAG="pc-${VER}"
+          EXE="${{ steps.meta.outputs.exe_name }}"
+          SETUP="${{ steps.meta.outputs.setup_name }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${SETUP}" "${EXE}" --clobber
+          else
+            gh release create "${TAG}" "${SETUP}" "${EXE}"               --title "QuickDrop LAN PC ${VER}"               --notes "Automated Windows PC release ${VER} (Setup Installer + Portable EXE)."
           fi
 
       - name: Send Windows Installer Setup & Portable EXE to Telegram

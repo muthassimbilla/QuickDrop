@@ -10,7 +10,7 @@ on:
 
 permissions:
   actions: write
-  contents: read
+  contents: write
 
 jobs:
   build-android:
@@ -129,6 +129,20 @@ jobs:
             flutter pub get &&             flutter build apk --release --dart-define=GITHUB_REPO=${{ github.repository }} --dart-define=APP_VERSION=${{ steps.meta.outputs.version }}               --target-platform=android-arm64 --split-debug-info=build/debug-info               --build-name="${{ steps.meta.outputs.build_name }}"               --build-number="${{ github.run_number }}"
           ) 2>&1 | tee "$ERR"
           cp build/app/outputs/flutter-apk/app-release.apk "$APK"
+
+      - name: Publish GitHub Release (For In-App Auto-Update)
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          TAG="mobile-${VER}"
+          APK="${{ steps.meta.outputs.apk_name }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK}" --clobber
+          else
+            gh release create "${TAG}" "${APK}"               --title "QuickDrop LAN Mobile ${VER}"               --notes "Automated Android APK release ${VER}."
+          fi
 
       - name: Send Release APK to Telegram (0 MB GitHub Artifact Storage)
         if: success() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
