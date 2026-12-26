@@ -28,7 +28,7 @@ import (
 )
 
 var (
-	buildVersion = "v1.4.6"
+	buildVersion = "v1.4.8"
 	buildRepo    = ""
 )
 
@@ -65,6 +65,9 @@ type proState struct {
 	wsTunnelBusy  bool
 	wsTunnelErr   string
 	wsTunnelCmd   *exec.Cmd
+	wsPin         string
+	wsExpiresAt   time.Time
+	wsExpireTimer *time.Timer
 	lastSyncClip  string
 	lastSyncAt    time.Time
 	latestOtp     *OtpEntry
@@ -91,6 +94,7 @@ func (s *Server) registerProRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/local/api/webshare/stop", s.handleLocalWebShareStop)
 	mux.HandleFunc("/local/api/webshare/add-files", s.handleLocalWebShareAddFiles)
 	mux.HandleFunc("/local/api/webshare/tunnel", s.handleLocalWebShareTunnel)
+	mux.HandleFunc("/local/api/webshare/security", s.handleLocalWebShareSecurity)
 	mux.HandleFunc("/local/api/webshare/qr.png", s.handleLocalWebShareQR)
 	mux.HandleFunc("/share/", s.handlePublicWebShare)
 
@@ -207,11 +211,42 @@ func (s *Server) StopWebShare() {
 	pro.wsPublicURL = ""
 	pro.wsTunnelBusy = false
 	pro.wsTunnelErr = ""
+	pro.wsPin = ""
+	pro.wsExpiresAt = time.Time{}
+	if pro.wsExpireTimer != nil {
+		pro.wsExpireTimer.Stop()
+		pro.wsExpireTimer = nil
+	}
 	if pro.wsTunnelCmd != nil && pro.wsTunnelCmd.Process != nil {
 		_ = pro.wsTunnelCmd.Process.Kill()
 		pro.wsTunnelCmd = nil
 	}
 	pro.mu.Unlock()
+}
+
+func (s *Server) applyWebShareSecurityLocked(pin string, expireMinutes int) {
+	pro.wsPin = strings.TrimSpace(pin)
+	if pro.wsExpireTimer != nil {
+		pro.wsExpireTimer.Stop()
+		pro.wsExpireTimer = nil
+	}
+	if expireMinutes > 0 {
+		dur := time.Duration(expireMinutes) * time.Minute
+		pro.wsExpiresAt = time.Now().Add(dur)
+		tok := pro.wsToken
+		pro.wsExpireTimer = time.AfterFunc(dur, func() {
+			pro.mu.RLock()
+			same := pro.wsActive && pro.wsToken == tok
+			pro.mu.RUnlock()
+			if same {
+				s.StopWebShare()
+				platform.ShowNotification("Web Share Expired", "Your temporary Web Share link has expired and stopped automatically.")
+				s.broadcast(map[string]any{"type": "paired"})
+			}
+		})
+	} else {
+		pro.wsExpiresAt = time.Time{}
+	}
 }
 
 func (s *Server) handleLocalWebShareStatus(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +257,19 @@ func (s *Server) handleLocalWebShareStatus(w http.ResponseWriter, r *http.Reques
 	pub := pro.wsPublicURL
 	busy := pro.wsTunnelBusy
 	terr := pro.wsTunnelErr
+	pin := pro.wsPin
+	expAt := pro.wsExpiresAt
 	pro.mu.RUnlock()
+
+	if active && !expAt.IsZero() && time.Now().After(expAt) {
+		s.StopWebShare()
+		active = false
+		tok = ""
+		files = nil
+		pub = ""
+		pin = ""
+		expAt = time.Time{}
+	}
 
 	localURL := ""
 	publicShareURL := ""
@@ -232,22 +279,62 @@ func (s *Server) handleLocalWebShareStatus(w http.ResponseWriter, r *http.Reques
 			publicShareURL = strings.TrimRight(pub, "/") + "/share/" + tok
 		}
 	}
+	remSec := 0
+	expStr := ""
+	if active && !expAt.IsZero() {
+		expStr = expAt.Format(time.RFC3339)
+		remSec = int(time.Until(expAt).Seconds())
+		if remSec < 0 {
+			remSec = 0
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"active":      active,
-		"local_url":   localURL,
-		"public_url":  publicShareURL,
-		"tunnel_busy": busy,
-		"tunnel_err":  terr,
-		"files":       files,
+		"active":        active,
+		"local_url":     localURL,
+		"public_url":    publicShareURL,
+		"tunnel_busy":   busy,
+		"tunnel_err":    terr,
+		"pin":           pin,
+		"expires_at":    expStr,
+		"remaining_sec": remSec,
+		"files":         files,
 	})
 }
 
 func (s *Server) handleLocalWebShareStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pin           string `json:"pin"`
+		ExpireMinutes int    `json:"expire_minutes"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
 	pro.mu.Lock()
 	if !pro.wsActive {
 		pro.wsActive = true
 		pro.wsToken = randHex(6)
 		pro.wsTunnelErr = ""
+	}
+	s.applyWebShareSecurityLocked(req.Pin, req.ExpireMinutes)
+	pro.mu.Unlock()
+	s.handleLocalWebShareStatus(w, r)
+}
+
+func (s *Server) handleLocalWebShareSecurity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed."})
+		return
+	}
+	var req struct {
+		Pin           string `json:"pin"`
+		ExpireMinutes int    `json:"expire_minutes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid security settings."})
+		return
+	}
+	pro.mu.Lock()
+	if pro.wsActive {
+		s.applyWebShareSecurityLocked(req.Pin, req.ExpireMinutes)
 	}
 	pro.mu.Unlock()
 	s.handleLocalWebShareStatus(w, r)
@@ -452,10 +539,57 @@ func (s *Server) handlePublicWebShare(w http.ResponseWriter, r *http.Request) {
 	pro.mu.RLock()
 	active := pro.wsActive && pro.wsToken == tok
 	files := append([]WebShareFile(nil), pro.wsFiles...)
+	pin := pro.wsPin
+	expAt := pro.wsExpiresAt
 	pro.mu.RUnlock()
+	if active && !expAt.IsZero() && time.Now().After(expAt) {
+		s.StopWebShare()
+		active = false
+	}
 	if !active {
-		http.Error(w, "This QuickDrop Web Share link has expired or been stopped.", http.StatusNotFound)
+		http.Error(w, "This QuickDrop Web Share link has expired or been stopped.", http.StatusGone)
 		return
+	}
+
+	// POST /share/<tok>/unlock — verify PIN and issue session cookie
+	if len(parts) >= 2 && parts[1] == "unlock" && r.Method == http.MethodPost {
+		var ureq struct {
+			Pin string `json:"pin"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&ureq)
+		if pin != "" && strings.TrimSpace(ureq.Pin) != pin {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Incorrect PIN or password."})
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     "qd_ws_" + tok,
+			Value:    pin,
+			Path:     "/share/" + tok,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   86400,
+		})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "unlocked"})
+		return
+	}
+
+	// Enforce PIN lock on page, downloads, and uploads
+	if pin != "" {
+		authorized := false
+		if ck, err := r.Cookie("qd_ws_" + tok); err == nil && ck.Value == pin {
+			authorized = true
+		} else if r.URL.Query().Get("pin") == pin || r.Header.Get("X-Share-Pin") == pin {
+			authorized = true
+		}
+		if !authorized {
+			if len(parts) >= 2 && (parts[1] == "download" || parts[1] == "upload") {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "PIN required to access this share."})
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(fmt.Sprintf(webSharePinHTML, html.EscapeString(s.cfg.Get().DeviceName), tok)))
+			return
+		}
 	}
 
 	// GET /share/<tok>/download/<id>
@@ -530,7 +664,15 @@ func (s *Server) handlePublicWebShare(w http.ResponseWriter, r *http.Request) {
 			))
 		}
 	}
-	page := fmt.Sprintf(webShareGuestHTML, html.EscapeString(s.cfg.Get().DeviceName), listHTML.String(), tok)
+	expBanner := ""
+	if !expAt.IsZero() {
+		rem := int(time.Until(expAt).Seconds())
+		if rem < 0 {
+			rem = 0
+		}
+		expBanner = fmt.Sprintf(`<div class="exp-badge" id="expBadge" data-sec="%d">Link expires soon</div>`, rem)
+	}
+	page := fmt.Sprintf(webShareGuestHTML, html.EscapeString(s.cfg.Get().DeviceName), expBanner, listHTML.String(), tok)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(page))
 }
@@ -551,12 +693,14 @@ h2{margin:0 0 4px;font-size:18px;} p{margin:0 0 12px;color:#94A3B8;font-size:13p
 .btn{display:inline-block;padding:7px 13px;border-radius:8px;background:#6366F1;color:#fff;text-decoration:none;font-size:12.5px;font-weight:700;border:none;cursor:pointer;}
 .empty{color:#94A3B8;font-size:13px;padding:8px 0;}
 #upMsg{margin-top:8px;font-size:12.5px;color:#34D399;font-weight:600;}
+.exp-badge{display:inline-block;margin-bottom:10px;padding:4px 10px;border-radius:99px;background:rgba(245,158,11,0.16);color:#FBBF24;font-size:12px;font-weight:700;}
 </style>
 </head>
 <body><div class="wrap">
   <div class="card">
     <h2>QuickDrop Web Share</h2>
     <p>Connected to <strong>%s</strong> — no app needed.</p>
+    %s
     %s
   </div>
   <div class="card">
@@ -578,7 +722,53 @@ async function doUp(){
   if(r.ok){ const d = await r.json(); document.getElementById('upMsg').textContent='Uploaded ' + d.count + ' file(s) to PC!'; inp.value=''; }
   else { document.getElementById('upMsg').textContent='Upload failed.'; }
 }
+(function(){
+  const b = document.getElementById('expBadge');
+  if(!b) return;
+  let sec = parseInt(b.getAttribute('data-sec') || '0', 10);
+  function tick(){
+    if(sec <= 0){ b.textContent = 'Link expired'; return; }
+    const h = Math.floor(sec / 3600), m = Math.floor((sec %% 3600) / 60), s = sec %% 60;
+    b.textContent = 'Expires in ' + (h > 0 ? h + 'h ' : '') + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+    sec--; setTimeout(tick, 1000);
+  }
+  tick();
+})();
 </script></body></html>`
+
+const webSharePinHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QuickDrop Web Share — Locked</title>
+<style>
+body{margin:0;padding:20px;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;background:#0B0F1A;color:#F1F5F9;box-sizing:border-box;}
+.card{width:100%%;max-width:360px;background:#131A2B;border:1px solid #25314B;border-radius:16px;padding:22px;text-align:center;}
+h2{margin:0 0 6px;font-size:18px;} p{margin:0 0 16px;color:#94A3B8;font-size:13px;}
+input{width:100%%;box-sizing:border-box;height:42px;padding:0 12px;border-radius:10px;border:1px solid #334155;background:#0B0F1A;color:#F8FAFC;font-size:16px;text-align:center;letter-spacing:3px;outline:none;margin-bottom:12px;}
+input:focus{border-color:#6366F1;}
+.btn{width:100%%;height:40px;border-radius:10px;border:none;background:#6366F1;color:#fff;font-size:14px;font-weight:700;cursor:pointer;}
+#err{margin-top:10px;font-size:12.5px;color:#F87171;min-height:18px;}
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>PIN Protected Share</h2>
+  <p>Enter the PIN or password for <strong>%s</strong> to unlock files.</p>
+  <input id="pinInp" type="password" inputmode="text" placeholder="Enter PIN" autofocus onkeydown="if(event.key==='Enter')unlock()">
+  <button class="btn" onclick="unlock()">Unlock Share</button>
+  <div id="err"></div>
+</div>
+<script>
+async function unlock(){
+  const pin = document.getElementById('pinInp').value.trim();
+  if(!pin){ document.getElementById('err').textContent='Please enter the PIN.'; return; }
+  const r = await fetch('/share/%s/unlock', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({pin})});
+  if(r.ok){ location.reload(); }
+  else { document.getElementById('err').textContent='Incorrect PIN. Try again.'; }
+}
+</script>
+</body></html>`
 
 // ---------------------------------------------------------------------------
 // 4. Wireless Phone File Browser (Browse & Pull Phone Files from PC)

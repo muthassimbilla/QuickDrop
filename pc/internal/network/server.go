@@ -1684,26 +1684,36 @@ table.idm-table td {
 }
 .perm-lbl { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 
-/* SETTINGS GRID */
-.set-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-@media (max-width: 780px) { .set-grid { grid-template-columns: 1fr; } }
+/* MODERN WINDOWS 11 SETTINGS */
+.set-stack { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 18px; }
 .set-card {
-  background: var(--surface); border: 1px solid var(--border); border-radius: 7px;
-  padding: 11px 12px; display: flex; flex-direction: column; gap: 9px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 4px;
 }
-.set-card h4 { font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); }
-.field label { display: block; font-size: 11.5px; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
+.set-card h4 { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); margin: 0 0 6px; }
+.set-fields-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 680px) { .set-fields-2 { grid-template-columns: 1fr; } }
+.field label { display: block; font-size: 11.5px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
 .field input[type=text], .field select {
-  width: 100%; height: 30px; padding: 0 8px; border-radius: 5px;
-  border: 1px solid var(--border); background: var(--surface-2); color: var(--text); outline: none;
+  width: 100%; height: 32px; padding: 0 10px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text); outline: none; font-size: 12.5px;
 }
 .field input[type=text]:focus, .field select:focus { border-color: var(--accent); }
 .chk-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 4px 0; border-bottom: 1px solid var(--border-soft); font-size: 12.5px;
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 9px 0; border-bottom: 1px solid var(--border-soft);
 }
-.chk-row:last-child { border-bottom: none; }
-.chk-row input[type=checkbox], .perm-lbl input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+.chk-row:last-child { border-bottom: none; padding-bottom: 2px; }
+.chk-info { min-width: 0; }
+.chk-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.chk-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.sw { position: relative; display: inline-block; width: 38px; height: 21px; flex-shrink: 0; cursor: pointer; }
+.sw input { opacity: 0; width: 0; height: 0; position: absolute; }
+.sw-track { position: absolute; inset: 0; border-radius: 99px; background: var(--border); transition: background 0.16s ease; }
+.sw-track::after { content: ''; position: absolute; width: 15px; height: 15px; left: 3px; top: 3px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.28); transition: transform 0.16s ease; }
+.sw input:checked + .sw-track { background: var(--accent); }
+.sw input:checked + .sw-track::after { transform: translateX(17px); }
+.perm-lbl input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
 
 /* CLIPBOARD QUICK SEND */
 .clip-send-bar { display: flex; gap: 8px; margin-bottom: 10px; }
@@ -1977,55 +1987,103 @@ table.idm-table td {
         <div class="pane-bar">
           <span class="pane-title">QuickDrop LAN Settings</span>
           <div style="display:flex;gap:8px;">
-            <button class="btn sec xs" onclick="checkUpdates()">Check Updates</button>
-            <button class="btn sec xs" onclick="fixFirewall()">Fix Firewall</button>
             <button class="btn xs" onclick="saveSettings()">Save Settings</button>
           </div>
         </div>
         <div class="pane-body">
-          <div class="set-grid">
+          <div class="set-stack">
             <div class="set-card">
               <h4>General &amp; Storage</h4>
-              <div class="field">
-                <label>PC Device Name</label>
-                <input type="text" id="s_device_name">
+              <div class="set-fields-2">
+                <div class="field">
+                  <label>PC Display Name</label>
+                  <input type="text" id="s_device_name" placeholder="My Windows PC">
+                </div>
+                <div class="field">
+                  <label>Duplicate File Policy</label>
+                  <select id="s_duplicate_policy">
+                    <option value="auto_rename">Auto-Rename (Recommended)</option>
+                    <option value="overwrite">Overwrite Existing</option>
+                    <option value="skip">Skip Duplicate</option>
+                  </select>
+                </div>
               </div>
-              <div class="field">
+              <div class="field" style="margin-top:8px;margin-bottom:0;">
                 <label>Receive Folder Path</label>
                 <input type="text" id="s_save_dir">
               </div>
-              <div class="field">
-                <label>Duplicate File Policy</label>
-                <select id="s_duplicate_policy">
-                  <option value="auto_rename">Auto-Rename (Recommended)</option>
-                  <option value="overwrite">Overwrite Existing</option>
-                  <option value="skip">Skip Duplicate</option>
-                </select>
+            </div>
+
+            <div class="set-card">
+              <h4>Transfers &amp; Receiving</h4>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Global Auto-Accept</div><div class="chk-sub">Receive files automatically from trusted paired phones &amp; PCs</div></div>
+                <label class="sw"><input type="checkbox" id="s_global_auto_accept"><span class="sw-track"></span></label>
               </div>
-              <div class="chk-row"><span>Auto-Organize into Category Folders</span><input type="checkbox" id="s_auto_organize"></div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Auto-Organize Received Files</div><div class="chk-sub">Sort incoming files into Photos, Videos, Documents &amp; Programs folders</div></div>
+                <label class="sw"><input type="checkbox" id="s_auto_organize"><span class="sw-track"></span></label>
+              </div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Keep PC Awake During Transfers</div><div class="chk-sub">Prevent Windows sleep while large files or folders are transferring</div></div>
+                <label class="sw"><input type="checkbox" id="s_keep_awake"><span class="sw-track"></span></label>
+              </div>
             </div>
 
             <div class="set-card">
-              <h4>Transfers &amp; Clipboard</h4>
-              <div class="chk-row"><span>Auto-Accept from All Paired Devices</span><input type="checkbox" id="s_global_auto_accept"></div>
-              <div class="chk-row"><span>Auto-Copy Received Text &amp; Images</span><input type="checkbox" id="s_auto_copy_text"></div>
-              <div class="chk-row"><span>Save Clipboard History (30 Items)</span><input type="checkbox" id="s_save_clipboard_history"></div>
-              <div class="chk-row"><span>Auto-Open Links Sent from Phone</span><input type="checkbox" id="s_auto_open_links"></div>
-              <div class="chk-row"><span>Auto Two-Way Clipboard Sync (Live)</span><input type="checkbox" id="s_auto_sync_clipboard"></div>
+              <h4>Clipboard &amp; Links</h4>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Auto Two-Way Clipboard Sync</div><div class="chk-sub">Automatically sync Ctrl+C text to online paired devices in real time</div></div>
+                <label class="sw"><input type="checkbox" id="s_auto_sync_clipboard"><span class="sw-track"></span></label>
+              </div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Auto-Copy Received Clipboard</div><div class="chk-sub">Copy incoming text &amp; screenshots directly to your Windows clipboard</div></div>
+                <label class="sw"><input type="checkbox" id="s_auto_copy_text"><span class="sw-track"></span></label>
+              </div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Auto-Open Received Links</div><div class="chk-sub">Open incoming http/https URLs automatically in your default browser</div></div>
+                <label class="sw"><input type="checkbox" id="s_auto_open_links"><span class="sw-track"></span></label>
+              </div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Save Clipboard History Vault</div><div class="chk-sub">Keep the last 30 sent &amp; received clipboard items for quick reuse</div></div>
+                <label class="sw"><input type="checkbox" id="s_save_clipboard_history"><span class="sw-track"></span></label>
+              </div>
             </div>
 
             <div class="set-card">
-              <h4>PC Companion Permissions</h4>
-              <div class="chk-row"><span>Allow PC Remote Media &amp; Volume Control</span><input type="checkbox" id="s_allow_remote_control"></div>
-              <div class="chk-row"><span>Allow Phone to Request PC Screenshot</span><input type="checkbox" id="s_allow_screenshot"></div>
-              <div class="chk-row"><span>Show Floating Drop Bubble</span><input type="checkbox" id="s_floating_bubble"></div>
+              <h4>Windows Integration &amp; Permissions</h4>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Start Automatically with Windows</div><div class="chk-sub">Run silently in the System Tray on Windows startup</div></div>
+                <label class="sw"><input type="checkbox" id="s_start_with_windows"><span class="sw-track"></span></label>
+              </div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Explorer Right-Click Menu</div><div class="chk-sub">Add "Send via QuickDrop LAN" to Windows File Explorer context menu</div></div>
+                <label class="sw"><input type="checkbox" id="s_context_menu"><span class="sw-track"></span></label>
+              </div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Show Floating Drop Bubble</div><div class="chk-sub">Keep a compact always-on-top drag-and-drop bubble on your desktop</div></div>
+                <label class="sw"><input type="checkbox" id="s_floating_bubble"><span class="sw-track"></span></label>
+              </div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Allow Phone Remote Control</div><div class="chk-sub">Let trusted phones control PC volume, media playback, and screen lock</div></div>
+                <label class="sw"><input type="checkbox" id="s_allow_remote_control"><span class="sw-track"></span></label>
+              </div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Allow Phone Screenshot Requests</div><div class="chk-sub">Let trusted phones capture and pull a PC screenshot over LAN</div></div>
+                <label class="sw"><input type="checkbox" id="s_allow_screenshot"><span class="sw-track"></span></label>
+              </div>
             </div>
 
             <div class="set-card">
-              <h4>Windows Integration</h4>
-              <div class="chk-row"><span>Start QuickDrop with Windows</span><input type="checkbox" id="s_start_with_windows"></div>
-              <div class="chk-row"><span>Right-Click "Send via QuickDrop" Menu</span><input type="checkbox" id="s_context_menu"></div>
-              <div class="chk-row"><span>Keep PC Awake During Transfers</span><input type="checkbox" id="s_keep_awake"></div>
+              <h4>Network &amp; App Updates</h4>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Windows Firewall Rules</div><div class="chk-sub">Repair TCP 53317 &amp; UDP 53318 LAN discovery rules if devices cannot connect</div></div>
+                <button class="btn sec xs" onclick="fixFirewall()">Fix Firewall</button>
+              </div>
+              <div class="chk-row">
+                <div class="chk-info"><div class="chk-title">Software Updates (GitHub)</div><div class="chk-sub">QuickDrop LAN PC v1.4.8 &bull; Check for latest Windows Setup release</div></div>
+                <button class="btn xs" onclick="checkUpdates()">Check Updates</button>
+              </div>
             </div>
           </div>
         </div>
@@ -2045,7 +2103,7 @@ table.idm-table td {
     <div class="sb-right">
       <span class="sb-link" id="sbDir" onclick="openSaveDir()" title="Click to open Receive Folder">Save to: ...</span>
       <span class="sb-sep"></span>
-      <span>QuickDrop LAN v1.4.0</span>
+      <span>QuickDrop LAN v1.4.8</span>
     </div>
   </div>
 </div>
@@ -2574,16 +2632,74 @@ function connectWS() {
 
 
 let wsState = { active: false };
+let wsTimerHandle = null;
+let wsPrefPin = '';
+let wsPrefExp = 0;
+
+function fmtRemain(sec) {
+  if (!sec || sec <= 0) return 'No Expiry';
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h > 0 ? h + 'h ' : '') + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+}
+function genRandomPin() {
+  const pin = String(Math.floor(1000 + Math.random() * 9000));
+  const inp = document.getElementById('wsPinInp');
+  if (inp) inp.value = pin;
+  wsPrefPin = pin;
+}
+async function applyWebShareSecurity() {
+  const pin = (document.getElementById('wsPinInp')?.value || '').trim();
+  const exp = parseInt(document.getElementById('wsExpSel')?.value || '0', 10) || 0;
+  wsPrefPin = pin;
+  wsPrefExp = exp;
+  if (wsState.active) {
+    await fetch('/local/api/webshare/security', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin, expire_minutes: exp })
+    });
+    loadWebShare();
+  }
+}
+function buildWsSecurityCard() {
+  const curPin = wsState.active ? (wsState.pin || '') : wsPrefPin;
+  const badgePin = curPin
+    ? '<span class="pill on" style="margin-left:6px;">PIN: ' + escapeHtml(curPin) + '</span>'
+    : '<span class="pill off" style="margin-left:6px;">No PIN</span>';
+  const badgeExp = (wsState.active && wsState.remaining_sec > 0)
+    ? '<span class="pill on" id="wsRemBadge" style="margin-left:6px;">Expires in ' + fmtRemain(wsState.remaining_sec) + '</span>'
+    : '';
+  return '<div class="card-row">' +
+    '<div class="dev-top"><div><strong>Security &amp; Auto-Expiry</strong>' + badgePin + badgeExp +
+    '<div class="dev-sub">Optional 4-digit PIN/password lock &amp; automatic link expiration timer.</div></div>' +
+    (curPin ? '<button class="btn sec xs" onclick="copyClipText(\'' + escapeHtml(curPin) + '\')">Copy PIN</button>' : '') + '</div>' +
+    '<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center;">' +
+      '<input id="wsPinInp" type="text" value="' + escapeHtml(curPin) + '" placeholder="Optional PIN (e.g. 4829)" style="width:155px;height:30px;padding:0 9px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:12px;">' +
+      '<button class="btn sec xs" style="height:30px;" onclick="genRandomPin()">4-Digit PIN</button>' +
+      '<select id="wsExpSel" style="height:30px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:12px;">' +
+        '<option value="0"' + (wsPrefExp === 0 ? ' selected' : '') + '>No Expiry</option>' +
+        '<option value="5"' + (wsPrefExp === 5 ? ' selected' : '') + '>5 Minutes</option>' +
+        '<option value="15"' + (wsPrefExp === 15 ? ' selected' : '') + '>15 Minutes</option>' +
+        '<option value="30"' + (wsPrefExp === 30 ? ' selected' : '') + '>30 Minutes</option>' +
+        '<option value="60"' + (wsPrefExp === 60 ? ' selected' : '') + '>1 Hour</option>' +
+        '<option value="180"' + (wsPrefExp === 180 ? ' selected' : '') + '>3 Hours</option>' +
+      '</select>' +
+      (wsState.active ? '<button class="btn xs" style="height:30px;" onclick="applyWebShareSecurity()">Apply Lock</button>' : '') +
+    '</div></div>';
+}
+
 async function loadWebShare() {
   try {
+    if (wsTimerHandle) { clearInterval(wsTimerHandle); wsTimerHandle = null; }
     const r = await fetch('/local/api/webshare/status');
     wsState = await r.json();
     const btn = document.getElementById('wsToggleBtn');
     btn.textContent = wsState.active ? 'Stop Web Share' : 'Start Web Share';
     btn.className = wsState.active ? 'btn danger xs' : 'btn xs';
     const box = document.getElementById('wsBody');
+    const secCard = buildWsSecurityCard();
     if (!wsState.active) {
-      box.innerHTML = '<div class="empty"><strong>Web Share is Off</strong>Click <b>Start Web Share</b> to share files via any browser (Wi-Fi or Public Internet).</div>';
+      box.innerHTML = secCard + '<div class="empty"><strong>Web Share is Off</strong>Set an optional PIN or Timer above, then click <b>Start Web Share</b>.</div>';
       return;
     }
     const pubBlock = wsState.public_url
@@ -2599,17 +2715,41 @@ async function loadWebShare() {
       : '<div style="font-size:12px;color:var(--muted);padding:6px 0;">No PC files added yet. Click "+ Share PC Files" or let visitors upload to your PC.</div>';
 
     box.innerHTML =
+      secCard +
       '<div class="card-row"><div class="dev-top"><div><strong>Local Wi-Fi Link (Offline, Max Speed)</strong><div class="dev-sub">' + escapeHtml(wsState.local_url) + '</div></div>' +
       '<button class="btn sec xs" onclick="copyClipText(\'' + escapeHtml(wsState.local_url) + '\')">Copy Link</button></div>' +
       '<img src="/local/api/webshare/qr.png?mode=local&t=' + Date.now() + '" style="width:140px;height:140px;margin-top:8px;border-radius:8px;background:#fff;padding:4px;"></div>' +
       pubBlock +
       '<div class="card-row"><strong>Shared PC Files (' + (wsState.files ? wsState.files.length : 0) + ')</strong><div style="margin-top:6px;">' + filesHtml + '</div></div>';
 
+    if (wsState.remaining_sec > 0) {
+      let rem = wsState.remaining_sec;
+      wsTimerHandle = setInterval(() => {
+        rem--;
+        const b = document.getElementById('wsRemBadge');
+        if (rem <= 0) {
+          clearInterval(wsTimerHandle); wsTimerHandle = null;
+          loadWebShare();
+        } else if (b) {
+          b.textContent = 'Expires in ' + fmtRemain(rem);
+        }
+      }, 1000);
+    }
     if (wsState.tunnel_busy) setTimeout(loadWebShare, 2000);
   } catch {}
 }
 async function toggleWebShare() {
-  await fetch(wsState.active ? '/local/api/webshare/stop' : '/local/api/webshare/start', { method: 'POST' });
+  if (wsState.active) {
+    await fetch('/local/api/webshare/stop', { method: 'POST' });
+  } else {
+    wsPrefPin = (document.getElementById('wsPinInp')?.value || '').trim();
+    wsPrefExp = parseInt(document.getElementById('wsExpSel')?.value || '0', 10) || 0;
+    await fetch('/local/api/webshare/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: wsPrefPin, expire_minutes: wsPrefExp })
+    });
+  }
   loadWebShare();
 }
 async function enablePublicTunnel() {

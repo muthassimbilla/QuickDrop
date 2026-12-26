@@ -506,7 +506,7 @@ class TransferService extends ChangeNotifier {
 
   Future<Map<String, dynamic>> checkGitHubUpdate() async {
     const repo = String.fromEnvironment('GITHUB_REPO', defaultValue: '');
-    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.6');
+    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.8');
     if (repo.isEmpty) {
       return {
         'current': currentVer,
