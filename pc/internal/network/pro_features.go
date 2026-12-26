@@ -30,7 +30,7 @@ import (
 )
 
 var (
-	buildVersion = "v1.4.13"
+	buildVersion = "v1.5.1"
 	buildRepo    = ""
 )
 
@@ -112,6 +112,7 @@ func (s *Server) registerProRoutes(mux *http.ServeMux) {
 	// GitHub Auto-Update Checker
 	mux.HandleFunc("/local/api/check-update", s.handleLocalCheckUpdate)
 	mux.HandleFunc("/local/api/open-url", s.handleLocalOpenURL)
+	mux.HandleFunc("/local/api/open-hub", s.handleLocalOpenHub)
 }
 
 // ---------------------------------------------------------------------------
@@ -1367,4 +1368,10 @@ func (s *Server) handleLocalPairPC(w http.ResponseWriter, r *http.Request) {
 	platform.ShowNotification("PC Paired Successfully", fmt.Sprintf("Connected two-way with %s (%s).", res.DeviceName, req.IP))
 	s.broadcast(map[string]any{"type": "paired", "device": dev})
 	writeJSON(w, http.StatusOK, map[string]any{"status": "paired", "device": dev})
+}
+
+func (s *Server) handleLocalOpenHub(w http.ResponseWriter, r *http.Request) {
+	port := s.cfg.Get().Port
+	_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#send", port), 1020, 640)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -1461,52 +1461,53 @@ const sendHTML = `<!DOCTYPE html>
 <style>
 :root {
   color-scheme: light;
-  --bg: #F3F5FA;
+  --bg: #F5F5F7;
   --surface: #FFFFFF;
-  --surface-2: #F8FAFC;
-  --row-hover: #EEF2FF;
-  --row-sel: #E0E7FF;
-  --border: #DCE2EE;
-  --border-soft: #E8ECF4;
-  --text: #0F172A;
-  --text-2: #334155;
-  --muted: #64748B;
-  --accent: #4F46E5;
-  --accent-hover: #4338CA;
-  --accent-soft: rgba(79,70,229,0.10);
-  --emerald: #10B981;
-  --emerald-soft: rgba(16,185,129,0.12);
-  --danger: #DC2626;
-  --danger-soft: rgba(220,38,38,0.10);
+  --surface-2: #F2F2F7;
+  --row-hover: #EBF3FF;
+  --row-sel: #DCEBFF;
+  --border: #E5E5EA;
+  --border-soft: #EBEBF0;
+  --text: #1D1D1F;
+  --text-2: #3A3A3C;
+  --muted: #6E6E73;
+  --accent: #007AFF;
+  --accent-hover: #0066D6;
+  --accent-soft: rgba(0,122,255,0.11);
+  --emerald: #34C759;
+  --emerald-soft: rgba(52,199,89,0.14);
+  --danger: #FF3B30;
+  --danger-soft: rgba(255,59,48,0.11);
   --btn-fg: #FFFFFF;
-  --bar-bg: #E2E8F0;
+  --bar-bg: #E5E5EA;
 }
 html.dark {
   color-scheme: dark;
-  --bg: #0B0F1A;
-  --surface: #131A2B;
-  --surface-2: #182136;
-  --row-hover: #1C2740;
-  --row-sel: #222F4D;
-  --border: #25314B;
-  --border-soft: #1E2940;
-  --text: #F1F5F9;
-  --text-2: #CBD5E1;
-  --muted: #94A3B8;
-  --accent: #6366F1;
-  --accent-hover: #4F46E5;
-  --accent-soft: rgba(99,102,241,0.18);
-  --emerald: #34D399;
-  --emerald-soft: rgba(52,211,153,0.16);
-  --danger: #F87171;
-  --danger-soft: rgba(248,113,113,0.16);
+  --bg: #1C1C1E;
+  --surface: #2C2C2E;
+  --surface-2: #242426;
+  --row-hover: #323236;
+  --row-sel: #1F3552;
+  --border: #38383A;
+  --border-soft: #2F2F32;
+  --text: #F5F5F7;
+  --text-2: #D1D1D6;
+  --muted: #98989D;
+  --accent: #0A84FF;
+  --accent-hover: #0071E3;
+  --accent-soft: rgba(10,132,255,0.18);
+  --emerald: #30D158;
+  --emerald-soft: rgba(48,209,88,0.16);
+  --danger: #FF453A;
+  --danger-soft: rgba(255,69,58,0.16);
   --btn-fg: #FFFFFF;
-  --bar-bg: #243049;
+  --bar-bg: #3A3A3C;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body {
   height: 100%; width: 100%; overflow: hidden;
-  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
   font-size: 13px; color: var(--text); background: var(--bg);
   user-select: none; -webkit-font-smoothing: antialiased;
 }
@@ -1523,8 +1524,9 @@ input, textarea, select { user-select: text; font-family: inherit; font-size: 12
 .tool-btn {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 2px; height: 42px; min-width: 52px; padding: 0 6px; flex-shrink: 0;
-  border: 1px solid transparent; border-radius: 6px;
+  border: 1px solid transparent; border-radius: 8px;
   background: transparent; color: var(--text-2); cursor: pointer;
+  transition: background 150ms cubic-bezier(0.25,0.46,0.45,0.94), color 150ms ease;
   font-size: 10.5px; font-weight: 600; white-space: nowrap;
 }
 .tool-btn:hover { background: var(--row-hover); color: var(--text); border-color: var(--border-soft); }
@@ -2985,130 +2987,263 @@ const bubbleHTML = `<!DOCTYPE html>
 <link rel="icon" type="image/png" href="/local/logo.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
-  :root { color-scheme:light; --bg:#F5F7FB; --muted:#64748B; }
-  html.dark { color-scheme:dark; --bg:#0B0F1A; --muted:#94A3B8; }
-  * { box-sizing:border-box; user-select:none; }
-  body {
-    margin:0; height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center;
-    background:var(--bg); font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; overflow:hidden;
-    cursor:grab;
+  * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #0A0A0C;
+    color: #F5F5F7;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
-  body:active { cursor:grabbing; }
-  .bubble {
-    width:122px; height:122px; border-radius:50%;
-    background:linear-gradient(135deg,#4F46E5,#06B6D4);
-    display:flex; flex-direction:column; align-items:center; justify-content:center;
-    color:#FFFFFF; text-align:center; cursor:grab; padding:10px;
-    border:2px solid rgba(255,255,255,0.28);
+  .notch {
+    width: 100%; height: 100%;
+    background: #0A0A0C;
+    border-bottom: 1px solid rgba(255,255,255,0.13);
+    border-left: 1px solid rgba(255,255,255,0.08);
+    border-right: 1px solid rgba(255,255,255,0.08);
+    border-radius: 0 0 10px 10px;
+    display: flex; align-items: center; justify-content: center;
+    transition: border-color 160ms ease, background 160ms ease;
+    position: relative;
   }
-  .bubble.offline {
-    background:linear-gradient(135deg,#475569,#334155);
+  .notch.over {
+    background: #0F172A;
+    border-color: #0A84FF;
   }
-  .bubble.over { transform:scale(1.06); border-color:#A5B4FC; }
-  .bubble img { width:34px; height:34px; border-radius:9px; margin-bottom:5px; pointer-events:none; }
-  .bubble span { font-size:11px; font-weight:800; line-height:1.2; pointer-events:none; }
-  .bubble small { font-size:9.5px; opacity:0.9; margin-top:2px; pointer-events:none; max-width:96px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .hint { margin-top:6px; font-size:10px; color:var(--muted); pointer-events:none; }
+  /* IDLE PEEK BAR */
+  .peek {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    width: 100%; height: 100%; padding: 0 10px;
+    opacity: 1; transition: opacity 120ms ease;
+  }
+  .notch.expanded .peek { display: none; }
+  .dot {
+    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+    background: #30D158;
+    box-shadow: 0 0 6px rgba(48,209,88,0.8);
+  }
+  .dot.off { background: #636366; box-shadow: none; }
+  .handle {
+    width: 46px; height: 3px; border-radius: 99px;
+    background: rgba(255,255,255,0.34);
+  }
+  /* EXPANDED LANDSCAPE DYNAMIC ISLAND PILL */
+  .island {
+    display: none;
+    width: 100%; height: 100%;
+    padding: 0 12px;
+    align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .notch.expanded { border-radius: 0 0 20px 20px; }
+  .notch.expanded .island { display: flex; }
+  .left {
+    display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1;
+    cursor: pointer;
+  }
+  .logo-wrap { position: relative; flex-shrink: 0; width: 30px; height: 30px; }
+  .logo-wrap img { width: 30px; height: 30px; border-radius: 8px; display: block; pointer-events: none; }
+  .logo-dot {
+    position: absolute; right: -2px; bottom: -2px;
+    width: 9px; height: 9px; border-radius: 50%;
+    background: #30D158; border: 2px solid #0A0A0C;
+  }
+  .logo-dot.off { background: #636366; }
+  .meta { min-width: 0; display: flex; flex-direction: column; }
+  .title {
+    font-size: 12px; font-weight: 700; color: #FFFFFF; line-height: 1.2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sub {
+    font-size: 10.5px; color: #98989D; line-height: 1.2; margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .acts { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .pbtn {
+    height: 28px; padding: 0 10px; border-radius: 99px; border: 1px solid rgba(255,255,255,0.12);
+    background: #1C1C1E; color: #F5F5F7; font-size: 11px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    transition: background 140ms ease, transform 120ms ease;
+  }
+  .pbtn:hover { background: #2C2C2E; }
+  .pbtn:active { transform: scale(0.96); }
+  .pbtn.primary { background: #0A84FF; border-color: #0A84FF; color: #FFFFFF; }
+  .pbtn.primary:hover { background: #0071E3; }
 </style>
 </head>
 <body>
-  <div id="b" class="bubble offline" title="Drag to move anywhere • Click or drop files to send">
-    <img src="/local/logo.png" alt="QD">
-    <span id="lbl">No Device Online</span>
-    <small id="sub">Open phone app</small>
+  <div id="notch" class="notch">
+    <div class="peek" title="Hover or drop files to send via QuickDrop LAN">
+      <span id="pdot" class="dot off"></span>
+      <span class="handle"></span>
+    </div>
+    <div class="island">
+      <div class="left" onclick="pickFiles()" title="Click or drop files to send">
+        <div class="logo-wrap">
+          <img src="/local/logo.png" alt="QD">
+          <span id="idot" class="logo-dot off"></span>
+        </div>
+        <div class="meta">
+          <div class="title" id="lbl">Drop to Send</div>
+          <div class="sub" id="sub">No device online</div>
+        </div>
+      </div>
+      <div class="acts">
+        <button class="pbtn primary" onclick="pickFiles()" title="Send Files">Send</button>
+        <button class="pbtn" onclick="sendClip()" title="Send PC Clipboard">Clip</button>
+        <button class="pbtn" onclick="openHub()" title="Open QuickDrop Hub">Hub</button>
+      </div>
+    </div>
     <input id="fi" type="file" multiple style="display:none">
   </div>
-  <div class="hint">Drag anywhere to move</div>
 <script>
 let targetId = '';
 let targetName = '';
 let isOnline = false;
+let expanded = false;
+let collapseTimer = null;
+let pickerOpen = false;
+
+const notch = document.getElementById('notch');
+
+function setExpanded(next) {
+  if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
+  if (expanded === next) return;
+  expanded = next;
+  notch.classList.toggle('expanded', next);
+  if (typeof window.qdPillState === 'function') {
+    window.qdPillState(next);
+  }
+  if (next) loadTarget();
+}
+
+function scheduleCollapse() {
+  if (pickerOpen) return;
+  if (collapseTimer) clearTimeout(collapseTimer);
+  collapseTimer = setTimeout(() => {
+    if (!pickerOpen) setExpanded(false);
+  }, 420);
+}
+
+notch.addEventListener('mouseenter', () => setExpanded(true));
+notch.addEventListener('mouseleave', () => scheduleCollapse());
 
 async function loadTarget() {
   try {
     const r = await fetch('/local/api/state');
     const d = await r.json();
     const on = (d.devices || []).find(x => x.online);
-    const bEl = document.getElementById('b');
+    const pdot = document.getElementById('pdot');
+    const idot = document.getElementById('idot');
     if (on) {
       targetId = on.id;
-      targetName = on.name || 'Phone';
+      targetName = on.name || 'Device';
       isOnline = true;
-      bEl.classList.remove('offline');
+      pdot.classList.remove('off');
+      idot.classList.remove('off');
       if (document.getElementById('lbl').textContent === 'No Device Online') {
         document.getElementById('lbl').textContent = 'Drop to Send';
       }
-      document.getElementById('sub').textContent = targetName.slice(0, 14);
+      document.getElementById('sub').textContent = targetName + ' • Online';
     } else {
       targetId = '';
       targetName = '';
       isOnline = false;
-      bEl.classList.add('offline');
-      document.getElementById('lbl').textContent = 'No Device Online';
-      document.getElementById('sub').textContent = (d.devices && d.devices.length) ? 'Phone offline' : 'Pair phone first';
+      pdot.classList.add('off');
+      idot.classList.add('off');
+      document.getElementById('lbl').textContent = 'Drop to Send';
+      document.getElementById('sub').textContent = (d.devices && d.devices.length) ? 'Devices offline' : 'Pair device in Hub';
     }
   } catch {}
 }
 
-async function sendFiles(files) {
-  if (!files || !files.length) return;
+function pickFiles() {
+  if (!isOnline || !targetId) {
+    document.getElementById('lbl').textContent = 'No Device Online';
+    setTimeout(loadTarget, 1500);
+    return;
+  }
+  pickerOpen = true;
+  const onFocusBack = () => {
+    window.removeEventListener('focus', onFocusBack);
+    setTimeout(() => { pickerOpen = false; }, 300);
+  };
+  window.addEventListener('focus', onFocusBack);
+  document.getElementById('fi').click();
+}
+
+async function sendClip() {
   await loadTarget();
   if (!isOnline || !targetId) {
-    document.getElementById('lbl').textContent = 'Device Offline';
+    document.getElementById('lbl').textContent = 'No Device Online';
+    setTimeout(loadTarget, 1500);
+    return;
+  }
+  document.getElementById('lbl').textContent = 'Sending Clip...';
+  try {
+    const res = await fetch('/local/api/send-clipboard', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_id: targetId })
+    });
+    document.getElementById('lbl').textContent = res.ok ? 'Clipboard Sent!' : 'Clipboard Empty';
+  } catch {
+    document.getElementById('lbl').textContent = 'Failed';
+  }
+  setTimeout(() => { document.getElementById('lbl').textContent = 'Drop to Send'; }, 1600);
+}
+
+function openHub() {
+  fetch('/local/api/open-hub', { method: 'POST' }).catch(() => {});
+  setExpanded(false);
+}
+
+async function sendFiles(files) {
+  if (!files || !files.length) return;
+  setExpanded(true);
+  await loadTarget();
+  if (!isOnline || !targetId) {
+    document.getElementById('lbl').textContent = 'No Device Online';
     setTimeout(loadTarget, 1600);
     return;
   }
   const fd = new FormData();
   fd.append('device_id', targetId);
   Array.from(files).forEach(f => fd.append('files', f));
-  document.getElementById('lbl').textContent = 'Sending...';
+  document.getElementById('lbl').textContent = 'Sending ' + files.length + ' file(s)...';
   try {
-    const res = await fetch('/local/api/send-uploaded', { method:'POST', body:fd });
-    if (res.ok) {
-      document.getElementById('lbl').textContent = 'Sent!';
-    } else {
-      const err = await res.json().catch(() => ({}));
-      document.getElementById('lbl').textContent = (err.error && err.error.toLowerCase().includes('offline')) ? 'Device Offline' : 'Failed';
-    }
+    const res = await fetch('/local/api/send-uploaded', { method: 'POST', body: fd });
+    document.getElementById('lbl').textContent = res.ok ? 'Sent!' : 'Send Failed';
   } catch {
-    document.getElementById('lbl').textContent = 'Failed';
+    document.getElementById('lbl').textContent = 'Send Failed';
   }
-  setTimeout(() => { document.getElementById('lbl').textContent = isOnline ? 'Drop to Send' : 'No Device Online'; }, 1800);
+  setTimeout(() => {
+    document.getElementById('lbl').textContent = 'Drop to Send';
+    scheduleCollapse();
+  }, 1800);
 }
 
-// Smooth native window drag on drag >= 4px; normal click opens file picker when online
-let down = false, dragged = false, sx = 0, sy = 0;
-document.body.addEventListener('mousedown', e => {
-  if (e.button !== 0) return;
-  down = true; dragged = false; sx = e.screenX; sy = e.screenY;
+document.getElementById('fi').addEventListener('change', e => {
+  pickerOpen = false;
+  sendFiles(e.target.files);
+  e.target.value = '';
 });
-window.addEventListener('mousemove', e => {
-  if (!down || dragged) return;
-  if (Math.abs(e.screenX - sx) >= 4 || Math.abs(e.screenY - sy) >= 4) {
-    dragged = true; down = false;
-    if (typeof window.qdStartDrag === 'function') window.qdStartDrag();
+
+window.addEventListener('dragenter', e => { e.preventDefault(); setExpanded(true); notch.classList.add('over'); });
+window.addEventListener('dragover', e => { e.preventDefault(); setExpanded(true); notch.classList.add('over'); });
+window.addEventListener('dragleave', e => {
+  if (e.relatedTarget === null) {
+    notch.classList.remove('over');
+    scheduleCollapse();
   }
 });
-window.addEventListener('mouseup', () => { down = false; });
-
-const b = document.getElementById('b');
-b.addEventListener('click', () => {
-  if (dragged) { dragged = false; return; }
-  if (!isOnline || !targetId) {
-    document.getElementById('lbl').textContent = 'Device Offline';
-    setTimeout(loadTarget, 1400);
-    return;
-  }
-  document.getElementById('fi').click();
+window.addEventListener('drop', e => {
+  e.preventDefault();
+  notch.classList.remove('over');
+  sendFiles(e.dataTransfer.files);
 });
-b.addEventListener('dragover', e => { e.preventDefault(); b.classList.add('over'); });
-b.addEventListener('dragleave', () => b.classList.remove('over'));
-b.addEventListener('drop', e => { e.preventDefault(); b.classList.remove('over'); sendFiles(e.dataTransfer.files); });
-document.getElementById('fi').addEventListener('change', e => { sendFiles(e.target.files); e.target.value = ''; });
 
-(async()=>{try{const r=await fetch('/local/api/theme');const d=await r.json();document.documentElement.classList.toggle('dark',!!d.dark);}catch{}})();
 loadTarget();
-setInterval(loadTarget, 3500);
+setInterval(loadTarget, 5000);
 </script>
 </body>
 </html>`

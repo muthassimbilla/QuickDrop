@@ -32,8 +32,8 @@ jobs:
         id: meta
         run: |
           RUN="${{ github.run_number }}"
-          VER="v1.4.${RUN}"
-          NUMVER="1.4.${RUN}.0"
+          VER="v1.5.${RUN}"
+          NUMVER="1.5.${RUN}.0"
           EXE="QuickDrop-PC-Portable-${VER}.exe"
           SETUP="QuickDrop-PC-Setup-${VER}.exe"
           ERR="QuickDrop-PC-${VER}-error.txt"

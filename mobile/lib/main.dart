@@ -91,12 +91,12 @@ class _QuickDropRootState extends State<QuickDropRoot> {
   }
 
   ThemeData _buildLightTheme() {
-    const primary = Color(0xFF4F46E5);
-    const secondary = Color(0xFF10B981);
-    const bg = Color(0xFFF5F7FB);
+    const primary = Color(0xFF007AFF);
+    const secondary = Color(0xFF34C759);
+    const bg = Color(0xFFF2F2F7);
     const surface = Color(0xFFFFFFFF);
     const surfaceLow = Color(0xFFFFFFFF);
-    const surfaceHigh = Color(0xFFEEF2F8);
+    const surfaceHigh = Color(0xFFE5E5EA);
 
     final cs = ColorScheme.fromSeed(
       seedColor: primary,
@@ -108,11 +108,11 @@ class _QuickDropRootState extends State<QuickDropRoot> {
       surfaceContainerLow: surfaceLow,
       surfaceContainer: surface,
       surfaceContainerHigh: surfaceHigh,
-      primaryContainer: const Color(0xFFE0E7FF),
-      onPrimaryContainer: const Color(0xFF312E81),
-      outlineVariant: const Color(0xFFE2E8F0),
-      onSurface: const Color(0xFF0F172A),
-      onSurfaceVariant: const Color(0xFF64748B),
+      primaryContainer: const Color(0xFFDCEBFF),
+      onPrimaryContainer: const Color(0xFF0051B3),
+      outlineVariant: const Color(0xFFE5E5EA),
+      onSurface: const Color(0xFF1C1C1E),
+      onSurfaceVariant: const Color(0xFF6E6E73),
     );
 
     return ThemeData(
@@ -128,11 +128,11 @@ class _QuickDropRootState extends State<QuickDropRoot> {
   }
 
   ThemeData _buildDarkTheme() {
-    const primary = Color(0xFF6366F1);
-    const secondary = Color(0xFF34D399);
-    const bg = Color(0xFF0B0F1A);
-    const surface = Color(0xFF131A2B);
-    const surfaceHigh = Color(0xFF1B253B);
+    const primary = Color(0xFF0A84FF);
+    const secondary = Color(0xFF30D158);
+    const bg = Color(0xFF000000);
+    const surface = Color(0xFF1C1C1E);
+    const surfaceHigh = Color(0xFF2C2C2E);
 
     final cs = ColorScheme.fromSeed(
       seedColor: primary,
@@ -145,11 +145,11 @@ class _QuickDropRootState extends State<QuickDropRoot> {
       surfaceContainer: surface,
       surfaceContainerHigh: surfaceHigh,
       onPrimary: Colors.white,
-      primaryContainer: const Color(0xFF282E58),
-      onPrimaryContainer: const Color(0xFFE0E7FF),
-      outlineVariant: const Color(0xFF23304A),
-      onSurface: const Color(0xFFF1F5F9),
-      onSurfaceVariant: const Color(0xFF94A3B8),
+      primaryContainer: const Color(0xFF1A3150),
+      onPrimaryContainer: const Color(0xFF64B5FF),
+      outlineVariant: const Color(0xFF38383A),
+      onSurface: const Color(0xFFF5F5F7),
+      onSurfaceVariant: const Color(0xFF98989D),
     );
 
     return ThemeData(
@@ -362,18 +362,29 @@ class _MainShellState extends State<MainShell> {
           ),
         ],
       ),
-      body: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 240),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        transitionBuilder: (child, anim) {
-          final slide = Tween<Offset>(begin: const Offset(0, 0.025), end: Offset.zero).animate(anim);
-          return FadeTransition(
-            opacity: anim,
-            child: SlideTransition(position: slide, child: child),
-          );
-        },
-        child: pages[_tab],
+      body: Column(
+        children: [
+          _DynamicPortPill(
+            store: widget.store,
+            transferService: widget.transferService,
+            onTapTransfers: () => _selectTab(1),
+          ),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, anim) {
+                final slide = Tween<Offset>(begin: const Offset(0, 0.02), end: Offset.zero).animate(anim);
+                return FadeTransition(
+                  opacity: anim,
+                  child: SlideTransition(position: slide, child: child),
+                );
+              },
+              child: pages[_tab],
+            ),
+          ),
+        ],
       ),
       bottomNavigationBar: SafeArea(
         child: Padding(
@@ -491,6 +502,167 @@ class _SmoothNavItem extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _DynamicPortPill extends StatelessWidget {
+  final DeviceStore store;
+  final TransferService transferService;
+  final VoidCallback onTapTransfers;
+
+  const _DynamicPortPill({
+    required this.store,
+    required this.transferService,
+    required this.onTapTransfers,
+  });
+
+  String _fmtSpeed(double bps) {
+    if (bps <= 0) return '';
+    final mb = bps / (1024 * 1024);
+    if (mb >= 1) return '${mb.toStringAsFixed(1)} MB/s';
+    final kb = bps / 1024;
+    return '${kb.toStringAsFixed(0)} KB/s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([store, transferService]),
+      builder: (context, _) {
+        TransferItem? active;
+        for (final t in transferService.queue) {
+          if (t.status == TransferStatus.inProgress || t.status == TransferStatus.queued) {
+            active = t;
+            break;
+          }
+        }
+        final onlineCount = store.devices.where((d) => d.isOnline).length;
+        final isActive = active != null;
+        final pct = isActive ? (active.progress * 100).round().clamp(0, 100) : 0;
+        final speed = isActive ? _fmtSpeed(active.speedBytesPerSec) : '';
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+          child: Center(
+            child: GestureDetector(
+              onTap: onTapTransfers,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                width: isActive ? 316 : 186,
+                padding: EdgeInsets.symmetric(
+                  horizontal: isActive ? 14 : 12,
+                  vertical: isActive ? 8 : 5,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0A0A0C),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: isActive
+                        ? const Color(0xFF0A84FF).withValues(alpha: 0.7)
+                        : Colors.white.withValues(alpha: 0.14),
+                    width: 0.8,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.25),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: isActive
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                active.direction == 'receive'
+                                    ? Icons.arrow_downward_rounded
+                                    : Icons.arrow_upward_rounded,
+                                size: 14,
+                                color: active.direction == 'receive'
+                                    ? const Color(0xFF30D158)
+                                    : const Color(0xFF0A84FF),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  active.fileName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                speed.isNotEmpty ? '$pct% • $speed' : '$pct%',
+                                style: const TextStyle(
+                                  color: Color(0xFF64B5FF),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(99),
+                            child: LinearProgressIndicator(
+                              value: active.progress,
+                              minHeight: 3,
+                              backgroundColor: Colors.white.withValues(alpha: 0.14),
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                active.direction == 'receive'
+                                    ? const Color(0xFF30D158)
+                                    : const Color(0xFF0A84FF),
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: onlineCount > 0
+                                  ? const Color(0xFF30D158)
+                                  : const Color(0xFF636366),
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Flexible(
+                            child: Text(
+                              onlineCount > 0
+                                  ? '$onlineCount PC Online'
+                                  : 'QuickDrop Ready',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFFF5F5F7),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -19,7 +19,13 @@ import (
 var (
 	dwmapi                  = windows.NewLazySystemDLL("dwmapi.dll")
 	shell32                 = windows.NewLazySystemDLL("shell32.dll")
+	gdi32                   = windows.NewLazySystemDLL("gdi32.dll")
 	procDwmSetWindowAttr    = dwmapi.NewProc("DwmSetWindowAttribute")
+	procGetWindowLongPtrW   = user32.NewProc("GetWindowLongPtrW")
+	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
+	procGetDpiForWindow     = user32.NewProc("GetDpiForWindow")
+	procSetWindowRgn        = user32.NewProc("SetWindowRgn")
+	procCreateRoundRectRgn  = gdi32.NewProc("CreateRoundRectRgn")
 	procFindWindowW         = user32.NewProc("FindWindowW")
 	procShowWindow          = user32.NewProc("ShowWindow")
 	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
@@ -51,6 +57,18 @@ const (
 	dwmwaDarkMode      = 20
 	dwmwaDarkModeOlder = 19
 	gwlpWndProc        = -4
+	gwlStyle           = -16
+	gwlExStyle         = -20
+	wsPopup            = 0x80000000
+	wsVisible          = 0x10000000
+	wsExTopmost        = 0x00000008
+	wsExToolWindow     = 0x00000080
+	wsExAppWindow      = 0x00040000
+	dwmwaCornerPref    = 33
+	dwmwcpDoNotRound   = 1
+	swpNoActivate      = 0x0010
+	swpFrameChanged    = 0x0020
+	smCxScreen         = 0
 )
 
 var origWndProc uintptr
@@ -163,7 +181,7 @@ func ToggleBubble(port int) bool {
 			return false
 		}
 	}
-	_ = OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", port), 176, 196)
+	_ = OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", port), 160, 16)
 	return true
 }
 
@@ -209,6 +227,7 @@ func OpenCompactPopup(url string, width, height int) error {
 		"--topmost", b2s(topmost),
 		"--keepalive", b2s(keepalive),
 		"--hidden", "0",
+		"--pill", b2s(strings.Contains(url, "/local/bubble")),
 	)
 	return cmd.Start()
 }
@@ -236,6 +255,7 @@ func RunNativeWindowFromArgs(args []string) {
 	topmost := fs.Int("topmost", 0, "Always on top")
 	keepalive := fs.Int("keepalive", 0, "Hide instead of close on X")
 	hidden := fs.Int("hidden", 0, "Start hidden for 0ms pre-warm")
+	pill := fs.Int("pill", 0, "Frameless top-center Dynamic Island pill")
 	_ = fs.Parse(args)
 
 	if *urlStr == "" {
@@ -247,10 +267,12 @@ func RunNativeWindowFromArgs(args []string) {
 		"--disable-background-networking --disable-default-apps --disable-extensions --disable-sync --disable-component-update --no-first-run")
 
 	dark := IsWindowsDarkMode()
-	if dark {
-		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF0B0F1A")
+	if *pill == 1 {
+		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF0A0A0C")
+	} else if dark {
+		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF1C1C1E")
 	} else {
-		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FFF5F7FB")
+		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FFF5F5F7")
 	}
 
 	localAppData := os.Getenv("LOCALAPPDATA")
@@ -282,7 +304,12 @@ func RunNativeWindowFromArgs(args []string) {
 
 	hwnd := uintptr(w.Window())
 	if hwnd != 0 {
-		applyNativeWindowChrome(hwnd, dark, *topmost == 1)
+		if *pill == 1 {
+			applyTopNotchPillStyle(hwnd)
+			positionDynamicPill(hwnd, 160, 16, 10)
+		} else {
+			applyNativeWindowChrome(hwnd, dark, *topmost == 1)
+		}
 		if *keepalive == 1 {
 			cb := syscall.NewCallback(keepaliveWndProc)
 			idx := gwlpWndProc
@@ -293,20 +320,74 @@ func RunNativeWindowFromArgs(args []string) {
 		}
 	}
 
-	hint := webview2.HintNone
-	if *fixed == 1 {
-		hint = webview2.HintFixed
+	if *pill != 1 {
+		hint := webview2.HintNone
+		if *fixed == 1 {
+			hint = webview2.HintFixed
+		}
+		w.SetSize(*width, *height, hint)
 	}
-	w.SetSize(*width, *height, hint)
 	_ = w.Bind("qdStartDrag", func() {
 		if hwnd != 0 {
 			procReleaseCapture.Call()
 			procPostMessageW.Call(hwnd, wmNCLButtonDown, htCaption, 0)
 		}
 	})
+	_ = w.Bind("qdPillState", func(expanded bool) {
+		if hwnd == 0 || *pill != 1 {
+			return
+		}
+		w.Dispatch(func() {
+			if expanded {
+				positionDynamicPill(hwnd, 348, 60, 20)
+			} else {
+				positionDynamicPill(hwnd, 160, 16, 10)
+			}
+		})
+	})
 	w.Init(nativeLockdownJS)
 	w.Navigate(*urlStr)
 	w.Run()
+}
+
+func applyTopNotchPillStyle(hwnd uintptr) {
+	styleIdx := gwlStyle
+	exStyleIdx := gwlExStyle
+	procSetWindowLongPtrW.Call(hwnd, uintptr(styleIdx), uintptr(wsPopup|wsVisible))
+	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(exStyleIdx))
+	exStyle = (exStyle | wsExTopmost | wsExToolWindow) &^ wsExAppWindow
+	procSetWindowLongPtrW.Call(hwnd, uintptr(exStyleIdx), exStyle)
+	cornerPref := int32(dwmwcpDoNotRound)
+	procDwmSetWindowAttr.Call(hwnd, dwmwaCornerPref, uintptr(unsafe.Pointer(&cornerPref)), unsafe.Sizeof(cornerPref))
+	hwndTopmost := ^uintptr(0)
+	procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpFrameChanged|swpShowWindow)
+}
+
+func positionDynamicPill(hwnd uintptr, logicalW, logicalH, logicalRadius int) {
+	dpi := uintptr(96)
+	if procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d >= 96 && d <= 384 {
+			dpi = d
+		}
+	}
+	scale := func(v int) int {
+		return int((int64(v)*int64(dpi) + 48) / 96)
+	}
+	w := scale(logicalW)
+	h := scale(logicalH)
+	r := scale(logicalRadius)
+	screenW, _, _ := procGetSystemMetrics.Call(smCxScreen)
+	x := (int(screenW) - w) / 2
+	if x < 0 {
+		x = 0
+	}
+	hwndTopmost := ^uintptr(0)
+	procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), 0, uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
+	// Flat top edge flush against screen top (y = 0) with rounded bottom corners
+	rgn, _, _ := procCreateRoundRectRgn.Call(0, uintptr(int32(-r)), uintptr(w+1), uintptr(h+1), uintptr(r*2), uintptr(r*2))
+	if rgn != 0 {
+		procSetWindowRgn.Call(hwnd, rgn, 1)
+	}
 }
 
 func applyNativeWindowChrome(hwnd uintptr, dark bool, topmost bool) {

@@ -86,6 +86,7 @@ class NotificationService {
       importance: Importance.low,
       priority: Priority.low,
       ongoing: ongoing,
+      category: AndroidNotificationCategory.progress,
       onlyAlertOnce: true,
       showProgress: ongoing,
       maxProgress: 100,
