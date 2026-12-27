@@ -236,7 +236,9 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
   Future<void> _sendCustomText(SavedDevice dev) async {
     if (!await _ensureReady(dev)) return;
     final ctrl = TextEditingController();
-    final sentText = await showDialog<String>(
+    String? sentText;
+    try {
+      sentText = await showDialog<String>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
@@ -257,6 +259,9 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
         ],
       ),
     );
+    } finally {
+      ctrl.dispose();
+    }
     if (sentText == null || sentText.isEmpty) return;
     try {
       final copied = await widget.transferService.sendText(dev, sentText);
@@ -329,11 +334,13 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     if (!await _ensureReady(dev)) return;
     final clip = await Clipboard.getData(Clipboard.kTextPlain);
     final prefill = (clip?.text ?? '').trim();
+    if (!mounted) return;
     final ctrl = TextEditingController(
       text: (prefill.startsWith('http://') || prefill.startsWith('https://')) ? prefill : '',
     );
-    if (!mounted) return;
-    final url = await showDialog<String>(
+    String? url;
+    try {
+      url = await showDialog<String>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
@@ -354,6 +361,9 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
         ],
       ),
     );
+    } finally {
+      ctrl.dispose();
+    }
     if (url == null || url.isEmpty) return;
     try {
       await widget.transferService.sendOpenLink(dev, url);

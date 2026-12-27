@@ -933,6 +933,10 @@ func (s *Server) handleLocalSaveSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_ = storage.EnsureFolderStructure(s.cfg.Get().SaveDir)
+	updated := s.cfg.Get()
+	if updated.FloatingBubble != platform.IsBubbleOpen() {
+		_ = platform.ToggleBubble(updated.Port)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 }
 
@@ -1049,6 +1053,9 @@ func (s *Server) handleLocalOpenQR(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLocalOpenBubble(w http.ResponseWriter, r *http.Request) {
 	port := s.cfg.Get().Port
 	open := platform.ToggleBubble(port)
+	_ = s.cfg.Update(func(cfg *config.Settings) {
+		cfg.FloatingBubble = open
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "open": open})
 }
 
@@ -2500,6 +2507,8 @@ async function loadState() {
     }
     const hb = document.getElementById('hubBubbleBtn');
     if (hb) hb.textContent = appState.bubble_open ? 'Hide Floating Drop' : 'Show Floating Drop';
+    const fbChk = document.getElementById('s_floating_bubble');
+    if (fbChk) fbChk.checked = !!appState.bubble_open;
 
     const sel = document.getElementById('device');
     const prevVal = sel.value;

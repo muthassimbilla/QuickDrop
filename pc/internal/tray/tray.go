@@ -51,9 +51,14 @@ func (a *App) onReady() {
 	c := a.cfg.Get()
 	bubbleVisible := false
 	if c.FloatingBubble {
-		_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", c.Port), 176, 196)
 		bubbleVisible = true
 		setBubbleMenuLabel(mBubble, true)
+		go func(port int) {
+			time.Sleep(600 * time.Millisecond)
+			if !platform.IsBubbleOpen() {
+				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/bubble", port), 160, 16)
+			}
+		}(c.Port)
 	}
 
 	// Keep tray label smartly synced even if user closes bubble with X or toggles it from Hub
@@ -85,6 +90,9 @@ func (a *App) onReady() {
 			case <-mBubble.ClickedCh:
 				port := a.cfg.Get().Port
 				nowOpen := platform.ToggleBubble(port)
+				_ = a.cfg.Update(func(cfg *config.Settings) {
+					cfg.FloatingBubble = nowOpen
+				})
 				setBubbleMenuLabel(mBubble, nowOpen)
 
 			case <-mOpenFolder.ClickedCh:

@@ -31,13 +31,30 @@ class _QuickDropRootState extends State<QuickDropRoot> {
   final DeviceStore _store = DeviceStore();
   late final TransferService _transferService;
   late final LocalReceiver _receiver;
+  late final ThemeData _lightTheme;
+  late final ThemeData _darkTheme;
+  late final Widget _homeWidget;
+  String _themeMode = 'system';
 
   @override
   void initState() {
     super.initState();
     _transferService = TransferService(_store);
     _receiver = LocalReceiver(_store, _transferService);
+    _lightTheme = _buildLightTheme();
+    _darkTheme = _buildDarkTheme();
+    _homeWidget = PermissionGateScreen(
+      child: MainShell(store: _store, transferService: _transferService),
+    );
+    _store.addListener(_onThemeChanged);
     unawaited(_bootstrapAsync());
+  }
+
+  void _onThemeChanged() {
+    final next = _store.settings.themeMode;
+    if (next != _themeMode && mounted) {
+      setState(() => _themeMode = next);
+    }
   }
 
   Future<void> _bootstrapAsync() async {
@@ -56,6 +73,7 @@ class _QuickDropRootState extends State<QuickDropRoot> {
 
   @override
   void dispose() {
+    _store.removeListener(_onThemeChanged);
     _clipSyncTimer?.cancel();
     super.dispose();
   }
@@ -119,6 +137,12 @@ class _QuickDropRootState extends State<QuickDropRoot> {
       useMaterial3: true,
       colorScheme: cs,
       scaffoldBackgroundColor: bg,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       appBarTheme: const AppBarTheme(
         backgroundColor: bg,
         surfaceTintColor: Colors.transparent,
@@ -156,6 +180,12 @@ class _QuickDropRootState extends State<QuickDropRoot> {
       useMaterial3: true,
       colorScheme: cs,
       scaffoldBackgroundColor: bg,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       appBarTheme: const AppBarTheme(
         backgroundColor: bg,
         surfaceTintColor: Colors.transparent,
@@ -166,28 +196,21 @@ class _QuickDropRootState extends State<QuickDropRoot> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _store,
-      builder: (context, _) {
-        return MaterialApp(
-          title: 'QuickDrop LAN',
-          debugShowCheckedModeBanner: false,
-          themeMode: _resolveThemeMode(_store.settings.themeMode),
-          theme: _buildLightTheme(),
-          darkTheme: _buildDarkTheme(),
-          builder: (context, child) {
-            final mq = MediaQuery.of(context);
-            final clamped = mq.textScaler.clamp(minScaleFactor: 0.85, maxScaleFactor: 1.12);
-            return MediaQuery(
-              data: mq.copyWith(textScaler: clamped),
-              child: child ?? const SizedBox.shrink(),
-            );
-          },
-          home: PermissionGateScreen(
-            child: MainShell(store: _store, transferService: _transferService),
-          ),
+    return MaterialApp(
+      title: 'QuickDrop LAN',
+      debugShowCheckedModeBanner: false,
+      themeMode: _resolveThemeMode(_themeMode),
+      theme: _lightTheme,
+      darkTheme: _darkTheme,
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        final clamped = mq.textScaler.clamp(minScaleFactor: 0.85, maxScaleFactor: 1.12);
+        return MediaQuery(
+          data: mq.copyWith(textScaler: clamped),
+          child: child ?? const SizedBox.shrink(),
         );
       },
+      home: _homeWidget,
     );
   }
 }
@@ -203,10 +226,20 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _tab = 0;
+  late final List<Widget> _pages;
 
   @override
   void initState() {
     super.initState();
+    _pages = [
+      DevicesScreen(
+        store: widget.store,
+        transferService: widget.transferService,
+        onOpenTransfers: () => _selectTab(1),
+      ),
+      TransfersScreen(transferService: widget.transferService),
+      SettingsScreen(store: widget.store, transferService: widget.transferService),
+    ];
     NativeBridge.initShareListener(_handleSharedPayload);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final initial = await NativeBridge.consumeInitialShare();
@@ -320,24 +353,7 @@ class _MainShellState extends State<MainShell> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final pages = [
-      KeyedSubtree(
-        key: const ValueKey(0),
-        child: DevicesScreen(
-          store: widget.store,
-          transferService: widget.transferService,
-          onOpenTransfers: () => _selectTab(1),
-        ),
-      ),
-      KeyedSubtree(
-        key: const ValueKey(1),
-        child: TransfersScreen(transferService: widget.transferService),
-      ),
-      KeyedSubtree(
-        key: const ValueKey(2),
-        child: SettingsScreen(store: widget.store, transferService: widget.transferService),
-      ),
-    ];
+
 
     return Scaffold(
       extendBody: true,
@@ -370,18 +386,9 @@ class _MainShellState extends State<MainShell> {
           ),
         ],
       ),
-      body: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 220),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        transitionBuilder: (child, anim) {
-          final slide = Tween<Offset>(begin: const Offset(0, 0.02), end: Offset.zero).animate(anim);
-          return FadeTransition(
-            opacity: anim,
-            child: SlideTransition(position: slide, child: child),
-          );
-        },
-        child: pages[_tab],
+      body: IndexedStack(
+        index: _tab,
+        children: _pages,
       ),
       bottomNavigationBar: SafeArea(
         child: Padding(
