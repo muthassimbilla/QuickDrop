@@ -17,7 +17,7 @@ import (
 )
 
 // AppVersion is injected during GitHub Actions build via -ldflags.
-var AppVersion = "v1.5.5"
+var AppVersion = "v1.5.6"
 var AppRepo = ""
 
 func main() {
