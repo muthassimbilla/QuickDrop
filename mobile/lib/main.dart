@@ -137,7 +137,7 @@ class _QuickDropRootState extends State<QuickDropRoot> {
       useMaterial3: true,
       colorScheme: cs,
       scaffoldBackgroundColor: bg,
-      pageTransitionsTheme: const PageTransitionsTheme(
+      pageTransitionsTheme: PageTransitionsTheme(
         builders: {
           TargetPlatform.android: CupertinoPageTransitionsBuilder(),
           TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
@@ -180,7 +180,7 @@ class _QuickDropRootState extends State<QuickDropRoot> {
       useMaterial3: true,
       colorScheme: cs,
       scaffoldBackgroundColor: bg,
-      pageTransitionsTheme: const PageTransitionsTheme(
+      pageTransitionsTheme: PageTransitionsTheme(
         builders: {
           TargetPlatform.android: CupertinoPageTransitionsBuilder(),
           TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
