@@ -2,6 +2,8 @@ package network
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +21,45 @@ import (
 
 const outboundChunkSize = 512 * 1024 // 512 KB chunks for silky-smooth progress
 
+
+// OnlineTrustedDeviceIDs returns all paired device IDs currently reachable on LAN.
+func (s *Server) OnlineTrustedDeviceIDs() []string {
+	c := s.cfg.Get()
+	onlineMap := s.discovery.OnlinePeers()
+	var ids []string
+	for id := range c.TrustedDevices {
+		if _, ok := onlineMap[id]; ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// ResumeOutboundTransfer resumes a paused or failed outbound transfer from its last saved offset.
+func (s *Server) ResumeOutboundTransfer(transferID string) error {
+	rec, ok := s.resumer.Get(transferID)
+	if !ok {
+		return fmt.Errorf("transfer record not found")
+	}
+	if rec.Direction != "send" {
+		return fmt.Errorf("only outbound transfers can be resumed from PC")
+	}
+	if rec.FinalPath == "" {
+		return fmt.Errorf("source file path unavailable")
+	}
+	if err := s.EnsureDeviceOnline(rec.DeviceID); err != nil {
+		return err
+	}
+	go func() {
+		dmu := getDeviceSendMutex(rec.DeviceID)
+		dmu.Lock()
+		defer dmu.Unlock()
+		if err := s.sendSingleFileWithBatch(rec.DeviceID, rec.FinalPath, rec.RelPath, rec.IsFolder, "", 1, rec.TotalSize); err != nil {
+			platform.ShowNotification("QuickDrop Resume Failed", err.Error())
+		}
+	}()
+	return nil
+}
 
 // EnsureDeviceOnline verifies that the target paired device is currently reachable on LAN
 // before staging or starting any transfer.
@@ -168,7 +209,8 @@ func (s *Server) sendSingleFileWithBatch(deviceID, filePath, relPath string, isF
 	}
 	totalSize := stat.Size()
 	fileName := filepath.Base(filePath)
-	transferID := fmt.Sprintf("%s-%d-%d", c.DeviceID, time.Now().UnixNano(), totalSize)
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%d", c.DeviceID, dev.ID, filePath, totalSize, stat.ModTime().Unix())))
+	transferID := fmt.Sprintf("%s-%s", c.DeviceID, hex.EncodeToString(sum[:8]))
 
 	var expectedHash string
 	if totalSize <= 50*1024*1024 {
@@ -253,9 +295,14 @@ func (s *Server) sendSingleFileWithBatch(deviceID, filePath, relPath string, isF
 		}
 		n, readErr := f.Read(buf)
 		if n > 0 {
-			chunkURL := fmt.Sprintf("%s/api/upload/chunk?id=%s&offset=%d", baseURL, url.QueryEscape(transferID), offset)
 			var lastErr error
 			for attempt := 0; attempt < 3; attempt++ {
+				if attempt > 0 {
+					if freshURL, _ := s.discovery.ResolvePeerAddr(dev.ID, dev.LastIP, dev.LastPort); freshURL != "" {
+						baseURL = freshURL
+					}
+				}
+				chunkURL := fmt.Sprintf("%s/api/upload/chunk?id=%s&offset=%d", baseURL, url.QueryEscape(transferID), offset)
 				creq, _ := http.NewRequest(http.MethodPost, chunkURL, bytes.NewReader(buf[:n]))
 				creq.Header.Set("Content-Type", "application/octet-stream")
 				creq.Header.Set("X-Device-ID", c.DeviceID)
@@ -267,14 +314,23 @@ func (s *Server) sendSingleFileWithBatch(deviceID, filePath, relPath string, isF
 					lastErr = nil
 					break
 				}
+				if cerr != nil {
+					lastErr = cerr
+				} else if cresp != nil {
+					lastErr = fmt.Errorf("receiver returned HTTP %d", cresp.StatusCode)
+				}
 				if cresp != nil {
+					_, _ = io.Copy(io.Discard, cresp.Body)
 					_ = cresp.Body.Close()
 				}
-				lastErr = cerr
-				time.Sleep(800 * time.Millisecond)
+				time.Sleep(900 * time.Millisecond)
 			}
 			if lastErr != nil {
-				s.resumer.MarkFailed(transferID, "Connection lost mid-transfer.")
+				if offset > 0 {
+					s.resumer.MarkPaused(transferID, "Connection lost mid-transfer. Click Resume.")
+				} else {
+					s.resumer.MarkFailed(transferID, "Connection lost mid-transfer.")
+				}
 				return fmt.Errorf("upload interrupted: %w", lastErr)
 			}
 			offset += int64(n)

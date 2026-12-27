@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../services/device_store.dart';
@@ -55,7 +57,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final ipCtrl = TextEditingController();
     final portCtrl = TextEditingController(text: '53317');
     final tokenCtrl = TextEditingController();
-
+    try {
     final submitted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -140,6 +142,68 @@ class _DevicesScreenState extends State<DevicesScreen> {
         title: 'Connection Failed',
         message: e.toString().replaceFirst('Exception: ', ''),
       );
+    }
+    } finally {
+      ipCtrl.dispose();
+      portCtrl.dispose();
+      tokenCtrl.dispose();
+    }
+  }
+
+  Future<void> _broadcastFiles() async {
+    final res = await FilePicker.platform.pickFiles(allowMultiple: true);
+    if (res == null || res.files.isEmpty) return;
+    final files = res.paths.whereType<String>().map((p) => File(p)).toList();
+    if (files.isEmpty) return;
+    try {
+      final count = await widget.transferService.broadcastFiles(files);
+      if (!mounted) return;
+      widget.onOpenTransfers();
+      await AppDialog.success(
+        context,
+        title: 'Broadcast Started',
+        message: 'Sending ${files.length} file(s) to $count online devices in parallel.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      await AppDialog.error(context, title: 'Broadcast Failed', message: e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  Future<void> _broadcastText() async {
+    final ctrl = TextEditingController();
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text('Broadcast Text to All Online', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          content: TextField(
+            controller: ctrl,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              hintText: 'Type text or link to send to all online devices...',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          actions: [
+            OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Send All')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+      final txt = ctrl.text.trim();
+      if (txt.isEmpty) return;
+      final count = await widget.transferService.broadcastText(txt);
+      if (!mounted) return;
+      await AppDialog.success(context, title: 'Text Broadcast Sent', message: 'Delivered to $count online devices.');
+    } catch (e) {
+      if (!mounted) return;
+      await AppDialog.error(context, title: 'Broadcast Failed', message: e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      ctrl.dispose();
     }
   }
 
@@ -281,6 +345,55 @@ class _DevicesScreenState extends State<DevicesScreen> {
                   ],
                 ),
               ),
+              if (widget.store.devices.where((d) => d.isOnline).length >= 2) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: cs.primary.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: cs.primary.withValues(alpha: 0.28)),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.campaign_rounded, size: 17, color: cs.primary),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          'Broadcast (${widget.store.devices.where((d) => d.isOnline).length} Online)',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: cs.primary),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      SizedBox(
+                        height: 28,
+                        child: FilledButton(
+                          onPressed: _broadcastFiles,
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            minimumSize: Size.zero,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+                          ),
+                          child: const Text('Files', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 28,
+                        child: OutlinedButton(
+                          onPressed: _broadcastText,
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            minimumSize: Size.zero,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+                          ),
+                          child: const Text('Text', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 14),
 
               Row(

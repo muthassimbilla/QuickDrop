@@ -17,7 +17,7 @@ import (
 )
 
 // AppVersion is injected during GitHub Actions build via -ldflags.
-var AppVersion = "v1.5.1"
+var AppVersion = "v1.5.5"
 var AppRepo = ""
 
 func main() {
@@ -33,33 +33,37 @@ func main() {
 	}
 	c := cfg.Get()
 
-	// Handle Windows Explorer Right-Click: QuickDrop.exe --send "<file_or_folder_path>"
+	// Handle Windows Explorer Right-Click: QuickDrop.exe --send "<file_or_folder_path>" ...
+	var coldStartPaths []string
 	if len(os.Args) >= 3 && os.Args[1] == "--send" {
-		payload, _ := json.Marshal(map[string]string{"path": os.Args[2]})
+		paths := os.Args[2:]
+		payload, _ := json.Marshal(map[string]any{"paths": paths})
 		client := &http.Client{Timeout: 3 * time.Second}
-		resp, err := client.Post(
-			fmt.Sprintf("http://127.0.0.1:%d/local/api/quick-send", c.Port),
-			"application/json",
-			bytes.NewReader(payload),
-		)
-		if err == nil {
+		endpoint := fmt.Sprintf("http://127.0.0.1:%d/local/api/quick-send", c.Port)
+		if resp, err := client.Post(endpoint, "application/json", bytes.NewReader(payload)); err == nil {
 			_ = resp.Body.Close()
 			return
 		}
-		// If tray instance is not running yet, continue starting it below and open send popup
-		go func(target string) {
-			time.Sleep(1200 * time.Millisecond)
-			_, _ = client.Post(
-				fmt.Sprintf("http://127.0.0.1:%d/local/api/quick-send", c.Port),
-				"application/json",
-				bytes.NewReader(payload),
-			)
-		}(os.Args[2])
+		coldStartPaths = paths
 	}
 
 	// Prevent running duplicate instances of QuickDrop PC
 	if !platform.AcquireSingleInstance() {
-		_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#send", c.Port), 920, 600)
+		if len(coldStartPaths) > 0 {
+			// Another right-click process is starting QuickDrop; retry posting our files until server is ready
+			payload, _ := json.Marshal(map[string]any{"paths": coldStartPaths})
+			client := &http.Client{Timeout: 2 * time.Second}
+			endpoint := fmt.Sprintf("http://127.0.0.1:%d/local/api/quick-send", c.Port)
+			for i := 0; i < 16; i++ {
+				time.Sleep(250 * time.Millisecond)
+				if resp, err := client.Post(endpoint, "application/json", bytes.NewReader(payload)); err == nil {
+					_ = resp.Body.Close()
+					return
+				}
+			}
+			return
+		}
+		_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#send", c.Port), 1020, 640)
 		return
 	}
 
@@ -90,6 +94,12 @@ func main() {
 	}
 
 	srv.StartClipboardWatcher()
+	if len(coldStartPaths) > 0 {
+		go func(ps []string) {
+			time.Sleep(900 * time.Millisecond)
+			srv.EnqueueQuickSend(ps)
+		}(coldStartPaths)
+	}
 
 	// Pre-warm native Hub window silently in background for 0ms instant open
 	go func() {

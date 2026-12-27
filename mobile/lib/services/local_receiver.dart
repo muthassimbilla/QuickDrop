@@ -93,7 +93,28 @@ class LocalReceiver {
           'device_type': 'phone',
           'port': 53317,
         }));
+        final sentTargets = <String>{'255.255.255.255'};
         socket.send(payload, InternetAddress('255.255.255.255'), 53318);
+        try {
+          final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+          for (final iface in ifaces) {
+            for (final addr in iface.addresses) {
+              if (addr.isLoopback) continue;
+              final parts = addr.address.split('.');
+              if (parts.length == 4) {
+                final bcast = '${parts[0]}.${parts[1]}.${parts[2]}.255';
+                if (sentTargets.add(bcast)) {
+                  try { socket.send(payload, InternetAddress(bcast), 53318); } catch (_) {}
+                }
+              }
+            }
+          }
+        } catch (_) {}
+        for (final d in store.devices) {
+          if (d.ip.isNotEmpty && sentTargets.add(d.ip)) {
+            try { socket.send(payload, InternetAddress(d.ip), 53318); } catch (_) {}
+          }
+        }
         socket.close();
       } catch (_) {}
     });
@@ -396,7 +417,7 @@ class LocalReceiver {
         );
         final partFile = File('${target.path}.qdrop.part');
         final existingLen = await partFile.exists() ? await partFile.length() : 0;
-        final raf = await partFile.open(mode: FileMode.writeOnlyAppend);
+        final raf = await partFile.open(mode: FileMode.append);
 
         final uiItem = TransferItem(
           id: transferId,
@@ -442,7 +463,11 @@ class LocalReceiver {
         await transferService.acquireWakeLock();
         try {
           final bytes = await _readBodyBytes(req);
-          sess.raf ??= await sess.partFile.open(mode: FileMode.writeOnlyAppend);
+          sess.raf ??= await sess.partFile.open(mode: FileMode.append);
+          final curLen = await sess.raf!.length();
+          if (offset < curLen) {
+            await sess.raf!.truncate(offset);
+          }
           await sess.raf!.setPosition(offset);
           await sess.raf!.writeFrom(bytes);
 

@@ -82,7 +82,7 @@ var upgrader = websocket.Upgrader{
 }
 
 func NewServer(cfg *config.Store, resumer *storage.ResumeManager, disc *DiscoveryService) *Server {
-	return &Server{
+	srv := &Server{
 		cfg:       cfg,
 		resumer:   resumer,
 		discovery: disc,
@@ -90,6 +90,26 @@ func NewServer(cfg *config.Store, resumer *storage.ResumeManager, disc *Discover
 		approvals:      make(map[string]*PendingApproval),
 		batchDecisions: make(map[string]*batchApprovalState),
 	}
+	if disc != nil {
+		disc.OnPeerUpdate = func(b PeerBeacon) {
+			cfg.UpdateDeviceEndpoint(b.DeviceID, b.IP, b.Port)
+		}
+	}
+	return srv
+}
+
+func loopbackGuardMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/local/") {
+			host := stripHostPort(r.RemoteAddr)
+			ip := net.ParseIP(host)
+			if ip == nil || !ip.IsLoopback() {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Local dashboard access restricted to localhost."})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) Start() error {
@@ -152,7 +172,7 @@ func (s *Server) Start() error {
 	port := s.cfg.Get().Port
 	s.httpSrv = &http.Server{
 		Addr:              fmt.Sprintf(":%d", port),
-		Handler:           mux,
+		Handler:           loopbackGuardMiddleware(mux),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
@@ -826,7 +846,10 @@ func (s *Server) handleLocalState(w http.ResponseWriter, r *http.Request) {
 	}
 	devs := make([]devView, 0, len(c.TrustedDevices))
 	for _, d := range c.TrustedDevices {
-		_, isOn := online[d.ID]
+		p, isOn := online[d.ID]
+		if isOn && p.IP != "" {
+			d.LastIP = p.IP
+		}
 		devs = append(devs, devView{TrustedDevice: d, Online: isOn})
 	}
 	s.clipMu.RLock()
@@ -1041,16 +1064,23 @@ func (s *Server) handleLocalFixFirewall(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleLocalQuickSendTrigger(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Path string `json:"path"`
+		Path  string   `json:"path"`
+		Paths []string `json:"paths"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Path == "" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request."})
+		return
+	}
+	paths := req.Paths
+	if req.Path != "" {
+		paths = append(paths, req.Path)
+	}
+	if len(paths) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Path is required."})
 		return
 	}
-	port := s.cfg.Get().Port
-	targetURL := fmt.Sprintf("http://127.0.0.1:%d/local/send?path=%s", port, url.QueryEscape(req.Path))
-	_ = platform.OpenCompactPopup(targetURL, 880, 560)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "opened"})
+	s.EnqueueQuickSend(paths)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "queued", "count": len(paths)})
 }
 
 func (s *Server) handleLocalSendPath(w http.ResponseWriter, r *http.Request) {
@@ -1062,11 +1092,31 @@ func (s *Server) handleLocalSendPath(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Device and file/folder path are required."})
 		return
 	}
+	if req.DeviceID == "__ALL__" {
+		ids := s.OnlineTrustedDeviceIDs()
+		if len(ids) == 0 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "No paired devices are online."})
+			return
+		}
+		for _, id := range ids {
+			go func(target string) {
+				dmu := getDeviceSendMutex(target)
+				dmu.Lock()
+				defer dmu.Unlock()
+				_ = s.SendPathToDevice(target, req.Path)
+			}(id)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "started", "targets": len(ids)})
+		return
+	}
 	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
 	go func() {
+		dmu := getDeviceSendMutex(req.DeviceID)
+		dmu.Lock()
+		defer dmu.Unlock()
 		if err := s.SendPathToDevice(req.DeviceID, req.Path); err != nil {
 			platform.ShowNotification("QuickDrop Send Failed", err.Error())
 		}
@@ -1081,6 +1131,25 @@ func (s *Server) handleLocalSendText(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceID == "" || req.Text == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Device and text are required."})
+		return
+	}
+	if req.DeviceID == "__ALL__" {
+		ids := s.OnlineTrustedDeviceIDs()
+		if len(ids) == 0 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "No paired devices are online."})
+			return
+		}
+		sent := 0
+		for _, id := range ids {
+			if err := s.SendTextToDevice(id, req.Text); err == nil {
+				sent++
+			}
+		}
+		if sent == 0 {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Failed to deliver text to online devices."})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "sent", "targets": sent})
 		return
 	}
 	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
@@ -1193,16 +1262,35 @@ func (s *Server) handleLocalSendClipboard(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Target device is required."})
 		return
 	}
-	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
-	}
-	if imgBytes, err := platform.ReadClipboardImage(); err == nil && len(imgBytes) > 0 {
-		if err := s.SendClipboardImageToDevice(req.DeviceID, imgBytes); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+	var targets []string
+	if req.DeviceID == "__ALL__" {
+		targets = s.OnlineTrustedDeviceIDs()
+		if len(targets) == 0 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "No paired devices are online."})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "sent", "type": "image"})
+	} else {
+		if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
+		targets = []string{req.DeviceID}
+	}
+	if imgBytes, err := platform.ReadClipboardImage(); err == nil && len(imgBytes) > 0 {
+		sent := 0
+		var lastErr error
+		for _, id := range targets {
+			if err := s.SendClipboardImageToDevice(id, imgBytes); err != nil {
+				lastErr = err
+			} else {
+				sent++
+			}
+		}
+		if sent == 0 && lastErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": lastErr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "sent", "type": "image", "targets": sent})
 		return
 	}
 	text, err := platform.ReadClipboard()
@@ -1210,11 +1298,20 @@ func (s *Server) handleLocalSendClipboard(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Your PC clipboard is empty."})
 		return
 	}
-	if err := s.SendTextToDevice(req.DeviceID, text); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+	sent := 0
+	var lastErr error
+	for _, id := range targets {
+		if err := s.SendTextToDevice(id, text); err != nil {
+			lastErr = err
+		} else {
+			sent++
+		}
+	}
+	if sent == 0 && lastErr != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": lastErr.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "sent", "type": "text"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "sent", "type": "text", "targets": sent})
 }
 
 func (s *Server) handleLocalSendUploaded(w http.ResponseWriter, r *http.Request) {
@@ -1231,9 +1328,19 @@ func (s *Server) handleLocalSendUploaded(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Please select a target device."})
 		return
 	}
-	if err := s.EnsureDeviceOnline(deviceID); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
+	var targets []string
+	if deviceID == "__ALL__" {
+		targets = s.OnlineTrustedDeviceIDs()
+		if len(targets) == 0 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "No paired devices are online."})
+			return
+		}
+	} else {
+		if err := s.EnsureDeviceOnline(deviceID); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
+		targets = []string{deviceID}
 	}
 	files := r.MultipartForm.File["files"]
 	if len(files) == 0 {
@@ -1264,15 +1371,35 @@ func (s *Server) handleLocalSendUploaded(w http.ResponseWriter, r *http.Request)
 		staged = append(staged, dstPath)
 	}
 
-	go func(devID string, paths []string, dir string) {
+	go func(targetIDs []string, paths []string, dir string) {
 		defer os.RemoveAll(dir)
-		sent, lastErr := s.SendBatchToDevice(devID, paths)
-		if lastErr != nil && sent == 0 {
-			platform.ShowNotification("QuickDrop Send Failed", lastErr.Error())
-		} else if sent > 0 {
-			platform.ShowNotification("QuickDrop Transfer Complete", fmt.Sprintf("Sent %d file(s) successfully.", sent))
+		var wg sync.WaitGroup
+		var okCount int64
+		var mu sync.Mutex
+		var lastErr error
+		for _, tid := range targetIDs {
+			wg.Add(1)
+			go func(id string) {
+				defer wg.Done()
+				dmu := getDeviceSendMutex(id)
+				dmu.Lock()
+				defer dmu.Unlock()
+				sent, err := s.SendBatchToDevice(id, paths)
+				mu.Lock()
+				okCount += int64(sent)
+				if err != nil {
+					lastErr = err
+				}
+				mu.Unlock()
+			}(tid)
 		}
-	}(deviceID, staged, tmpDir)
+		wg.Wait()
+		if lastErr != nil && okCount == 0 {
+			platform.ShowNotification("QuickDrop Send Failed", lastErr.Error())
+		} else if okCount > 0 {
+			platform.ShowNotification("QuickDrop Transfer Complete", fmt.Sprintf("Sent %d transfer(s) across %d device(s).", okCount, len(targetIDs)))
+		}
+	}(targets, staged, tmpDir)
 
 	writeJSON(w, http.StatusOK, map[string]any{"status": "queued", "count": len(staged)})
 }
@@ -1537,6 +1664,11 @@ input, textarea, select { user-select: text; font-family: inherit; font-size: 12
 .tool-btn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .ribbon-sep { width: 1px; height: 28px; background: var(--border); margin: 0 3px; flex-shrink: 0; }
 .ribbon-right { margin-left: auto; display: flex; align-items: center; gap: 8px; padding-right: 6px; min-width: 0; flex-shrink: 1; }
+@media (max-width: 840px) {
+  .tool-btn { min-width: 44px; padding: 0 4px; font-size: 10px; }
+  .dev-select { width: 120px; }
+  .sidebar { width: 158px; }
+}
 
 .dev-select {
   height: 30px; width: 148px; min-width: 96px; max-width: 175px; flex-shrink: 1; padding: 0 6px;
@@ -1838,6 +1970,7 @@ table.idm-table td {
 
     <div class="ribbon-right">
       <select id="device" class="dev-select" title="Target paired device"></select>
+      <select id="devFilter" class="dev-select" style="width:118px;" title="Filter transfers by device" onchange="renderTransfers()"><option value="all">All Devices</option></select>
       <input id="searchBox" class="search-box" type="text" placeholder="Search transfers..." oninput="renderTransfers()">
     </div>
   </div>
@@ -2269,6 +2402,22 @@ function renderTransfers() {
     list = all.filter(t => classifyFile(t).cat === want);
   }
 
+  const dfEl = document.getElementById('devFilter');
+  if (dfEl) {
+    const prevDf = dfEl.value || 'all';
+    const seenDevs = new Map();
+    all.forEach(t => { if (t.device_id) seenDevs.set(t.device_id, t.device_name || t.device_id); });
+    let dfHtml = '<option value="all">All Devices</option>';
+    seenDevs.forEach((nm, id) => { dfHtml += '<option value="' + escapeHtml(id) + '">' + escapeHtml(nm) + '</option>'; });
+    if (dfEl.innerHTML !== dfHtml) {
+      dfEl.innerHTML = dfHtml;
+      dfEl.value = seenDevs.has(prevDf) ? prevDf : 'all';
+    }
+    if (dfEl.value && dfEl.value !== 'all') {
+      list = list.filter(t => t.device_id === dfEl.value);
+    }
+  }
+
   const q = (document.getElementById('searchBox').value || '').trim().toLowerCase();
   if (q) {
     list = list.filter(t =>
@@ -2302,7 +2451,8 @@ function renderTransfers() {
     const canOpen = t.status === 'completed' && t.final_path;
     const dbl = canOpen ? ' ondblclick="openFile(decodeURIComponent(\'' + pathEnc + '\'))"' : '';
     const locBtn = (canOpen && !isSend) ? '<button class="btn sec xs" onclick="locateFile(decodeURIComponent(\'' + pathEnc + '\'))">Folder</button> ' : '';
-    const openBtn = canOpen ? '<button class="btn xs" onclick="openFile(decodeURIComponent(\'' + pathEnc + '\'))">Open</button>' : (t.status === 'in_progress' ? '<button class="btn danger xs" onclick="cancelTransfer(\'' + t.id + '\')">Cancel</button>' : '');
+    const canResume = isSend && (t.status === 'paused' || t.status === 'failed') && t.final_path;
+    const openBtn = canOpen ? '<button class="btn xs" onclick="openFile(decodeURIComponent(\'' + pathEnc + '\'))">Open</button>' : (t.status === 'in_progress' ? '<button class="btn danger xs" onclick="cancelTransfer(\'' + t.id + '\')">Cancel</button>' : (canResume ? '<button class="btn xs" onclick="resumeTransfer(\'' + t.id + '\')">Resume</button>' : ''));
     return '<tr' + dbl + '>' +
       '<td class="col-name" title="' + escapeHtml(t.file_name) + '"><div class="fn-cell">' +
         '<span class="type-tag" style="background:' + m.bg + ';color:' + m.fg + ';">' + m.badge + '</span>' +
@@ -2357,12 +2507,14 @@ async function loadState() {
     if (!devs.length) {
       sel.innerHTML = '<option value="">No paired phone — Pair QR</option>';
     } else {
-      sel.innerHTML = devs.map(d =>
+      const allOpt = onlineCnt >= 2 ? '<option value="__ALL__">All Online Devices (' + onlineCnt + ')</option>' : '';
+      sel.innerHTML = allOpt + devs.map(d =>
         '<option value="' + d.id + '">' + escapeHtml(d.name) + ' (' + (d.online ? 'Online' : 'Offline') + ')</option>'
       ).join('');
       const prevDev = devs.find(d => d.id === prevVal);
       const firstOnline = devs.find(d => d.online);
-      if (prevDev && (prevDev.online || !firstOnline)) sel.value = prevVal;
+      if (prevVal === '__ALL__' && onlineCnt >= 2) sel.value = '__ALL__';
+      else if (prevDev && (prevDev.online || !firstOnline)) sel.value = prevVal;
       else if (firstOnline) sel.value = firstOnline.id;
     }
 
@@ -2633,6 +2785,8 @@ function connectWS() {
           else loadState();
         } else if (m.type === 'switch_tab' && m.tab) {
           switchTab(m.tab); syncTheme(); loadState();
+        } else if (m.type === 'quick_send_batch' && Array.isArray(m.paths) && m.paths.length) {
+          handleQuickSendBatch(m.paths);
         } else if (m.type === 'paired' || m.type === 'clipboard') {
           loadState();
         }
@@ -2641,6 +2795,77 @@ function connectWS() {
   } catch {}
 }
 
+
+
+let qsModalActive = false;
+async function handleQuickSendBatch(paths) {
+  if (qsModalActive || !paths || !paths.length) return;
+  qsModalActive = true;
+  try {
+    await loadState();
+    const online = (appState.devices || []).filter(d => d.online);
+    const names = paths.slice(0, 3).map(p => p.split(/[\\/]/).pop() || p).join(', ');
+    const more = paths.length > 3 ? (' (+' + (paths.length - 3) + ' more)') : '';
+    if (!online.length) {
+      await showPopup('No Device Online', 'Ready to send ' + paths.length + ' item(s): ' + names + more + '. Open QuickDrop on your phone or PC, then try again.');
+      await fetch('/local/api/quick-send/commit', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ cancel: true }) });
+      return;
+    }
+    const sel = document.getElementById('device');
+    let devId = (sel && sel.value && (sel.value === '__ALL__' || online.some(d => d.id === sel.value))) ? sel.value : online[0].id;
+    let chosenId = devId;
+    const ok = await new Promise(resolve => {
+      const ov = document.createElement('div');
+      ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.48);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
+      const allOpt = online.length >= 2 ? '<option value="__ALL__"' + (devId === '__ALL__' ? ' selected' : '') + '>All Online Devices (' + online.length + ')</option>' : '';
+      const opts = allOpt + online.map(d => '<option value="' + escapeHtml(d.id) + '"' + (d.id === devId ? ' selected' : '') + '>' + escapeHtml(d.name) + ' (' + escapeHtml(d.last_ip || 'LAN') + ')</option>').join('');
+      ov.innerHTML =
+        '<div style="background:var(--surface);border:1px solid var(--border);border-radius:14px;max-width:420px;width:100%;padding:18px;box-shadow:0 20px 44px rgba(0,0,0,0.35);">' +
+          '<div style="font-size:15px;font-weight:800;margin-bottom:6px;">Send ' + paths.length + ' Item(s) from Explorer</div>' +
+          '<div style="font-size:12px;color:var(--muted);margin-bottom:12px;word-break:break-word;">' + escapeHtml(names + more) + '</div>' +
+          '<label style="display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:5px;">TARGET DEVICE (' + online.length + ' ONLINE)</label>' +
+          '<select id="qsPickDev" style="width:100%;height:34px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:12.5px;font-weight:600;margin-bottom:14px;">' + opts + '</select>' +
+          '<div style="display:flex;justify-content:flex-end;gap:8px;">' +
+            '<button id="qsNo" class="btn sec xs">Cancel</button>' +
+            '<button id="qsYes" class="btn xs">Send All</button>' +
+          '</div>' +
+        '</div>';
+      document.body.appendChild(ov);
+      ov.querySelector('#qsNo').onclick = () => { ov.remove(); resolve(false); };
+      ov.querySelector('#qsYes').onclick = () => {
+        chosenId = ov.querySelector('#qsPickDev').value;
+        ov.remove();
+        resolve(true);
+      };
+    });
+    if (ok) {
+      devId = chosenId;
+      const r = await fetch('/local/api/quick-send/commit', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ device_id: devId, paths })
+      });
+      if (!r.ok) {
+        const e = await r.json().catch(()=>({}));
+        showPopup('Send Failed', e.error || 'Could not start transfer.');
+      } else {
+        switchTab('all');
+        loadState();
+      }
+    } else {
+      await fetch('/local/api/quick-send/commit', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ cancel: true }) });
+    }
+  } finally {
+    qsModalActive = false;
+  }
+}
+
+async function checkPendingQuickSend() {
+  try {
+    const r = await fetch('/local/api/quick-send/pending');
+    const d = await r.json();
+    if (d && Array.isArray(d.paths) && d.paths.length) handleQuickSendBatch(d.paths);
+  } catch {}
+}
 
 let wsState = { active: false };
 let wsTimerHandle = null;
@@ -2822,6 +3047,20 @@ async function clearTransfers() {
   await fetch('/local/api/transfers/clear', { method: 'POST' });
   loadState();
 }
+async function resumeTransfer(id) {
+  try {
+    const r = await fetch('/local/api/transfers/resume', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id }) });
+    if (!r.ok) {
+      const e = await r.json().catch(()=>({}));
+      showPopup('Resume Failed', e.error || 'Could not resume transfer.');
+    } else {
+      loadState();
+    }
+  } catch (e) {
+    showPopup('Resume Failed', String(e));
+  }
+}
+
 async function cancelTransfer(id) {
   await fetch('/local/api/transfers/cancel', { method: 'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id }) });
   loadState();
@@ -2898,6 +3137,7 @@ async function doPairPC(ip, port, pair_token) {
 }
 
 connectWS();
+checkPendingQuickSend();
 syncTheme();
 loadState();
 setInterval(() => { if (!wsConnected || document.visibilityState === 'visible') loadState(); }, 15000);
@@ -3084,7 +3324,7 @@ const bubbleHTML = `<!DOCTYPE html>
         </div>
         <div class="meta">
           <div class="title" id="lbl">Drop to Send</div>
-          <div class="sub" id="sub">No device online</div>
+          <div class="sub" id="sub" onclick="cycleDevice(event)" style="cursor:pointer;">No device online</div>
         </div>
       </div>
       <div class="acts">
@@ -3098,6 +3338,7 @@ const bubbleHTML = `<!DOCTYPE html>
 <script>
 let targetId = '';
 let targetName = '';
+let onlineList = [];
 let isOnline = false;
 let expanded = false;
 let collapseTimer = null;
@@ -3131,7 +3372,8 @@ async function loadTarget() {
   try {
     const r = await fetch('/local/api/state');
     const d = await r.json();
-    const on = (d.devices || []).find(x => x.online);
+    onlineList = (d.devices || []).filter(x => x.online);
+    const on = onlineList.find(x => x.id === targetId) || onlineList[0];
     const pdot = document.getElementById('pdot');
     const idot = document.getElementById('idot');
     if (on) {
@@ -3143,7 +3385,10 @@ async function loadTarget() {
       if (document.getElementById('lbl').textContent === 'No Device Online') {
         document.getElementById('lbl').textContent = 'Drop to Send';
       }
-      document.getElementById('sub').textContent = targetName + ' • Online';
+      const idx = onlineList.indexOf(on) + 1;
+      document.getElementById('sub').textContent = onlineList.length > 1
+        ? (targetName + ' (' + idx + '/' + onlineList.length + ' • Click to switch)')
+        : (targetName + ' • Online');
     } else {
       targetId = '';
       targetName = '';
@@ -3154,6 +3399,19 @@ async function loadTarget() {
       document.getElementById('sub').textContent = (d.devices && d.devices.length) ? 'Devices offline' : 'Pair device in Hub';
     }
   } catch {}
+}
+
+function cycleDevice(e) {
+  if (e) e.stopPropagation();
+  if (onlineList.length < 2) return;
+  const cur = onlineList.findIndex(x => x.id === targetId);
+  const next = onlineList[(cur + 1) % onlineList.length];
+  if (next) {
+    targetId = next.id;
+    targetName = next.name || 'Device';
+    const idx = onlineList.indexOf(next) + 1;
+    document.getElementById('sub').textContent = targetName + ' (' + idx + '/' + onlineList.length + ' • Click to switch)';
+  }
 }
 
 function pickFiles() {

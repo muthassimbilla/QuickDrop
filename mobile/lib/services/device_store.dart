@@ -27,7 +27,9 @@ class DeviceStore extends ChangeNotifier {
 
     final rawSettings = _prefs!.getString(_kSettingsKey);
     if (rawSettings != null) {
-      settings = AppSettings.fromJson(jsonDecode(rawSettings));
+      try {
+        settings = AppSettings.fromJson(jsonDecode(rawSettings));
+      } catch (_) {}
       bool updated = false;
       if (nativeId.isNotEmpty && settings.deviceId != nativeId) {
         settings.deviceId = nativeId;
@@ -50,15 +52,19 @@ class DeviceStore extends ChangeNotifier {
 
     final rawDevices = _prefs!.getString(_kDevicesKey);
     if (rawDevices != null) {
-      final list = (jsonDecode(rawDevices) as List).cast<Map<String, dynamic>>();
-      devices
-        ..clear()
-        ..addAll(list.map(SavedDevice.fromJson));
+      try {
+        final list = (jsonDecode(rawDevices) as List).cast<Map<String, dynamic>>();
+        devices
+          ..clear()
+          ..addAll(list.map(SavedDevice.fromJson));
+      } catch (_) {}
     }
     final rawClips = _prefs!.getString(_kClipKey);
     if (rawClips != null) {
-      final cl = (jsonDecode(rawClips) as List).cast<Map<String, dynamic>>();
-      clipboardHistory..clear()..addAll(cl.map(ClipboardHistoryItem.fromJson));
+      try {
+        final cl = (jsonDecode(rawClips) as List).cast<Map<String, dynamic>>();
+        clipboardHistory..clear()..addAll(cl.map(ClipboardHistoryItem.fromJson));
+      } catch (_) {}
     }
     isInitialized = true;
     notifyListeners();

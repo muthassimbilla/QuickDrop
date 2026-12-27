@@ -130,9 +130,11 @@ SectionEnd
 Section 'Right-Click "Send via QuickDrop"' SecContext
   WriteRegStr HKCU "Software\Classes\*\shell\QuickDropSend" "" "Send via QuickDrop"
   WriteRegStr HKCU "Software\Classes\*\shell\QuickDropSend" "Icon" "$INSTDIR\QuickDrop.exe"
+  WriteRegStr HKCU "Software\Classes\*\shell\QuickDropSend" "MultiSelectModel" "Player"
   WriteRegStr HKCU "Software\Classes\*\shell\QuickDropSend\command" "" '"$INSTDIR\QuickDrop.exe" --send "%1"'
   WriteRegStr HKCU "Software\Classes\Directory\shell\QuickDropSend" "" "Send via QuickDrop"
   WriteRegStr HKCU "Software\Classes\Directory\shell\QuickDropSend" "Icon" "$INSTDIR\QuickDrop.exe"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\QuickDropSend" "MultiSelectModel" "Player"
   WriteRegStr HKCU "Software\Classes\Directory\shell\QuickDropSend\command" "" '"$INSTDIR\QuickDrop.exe" --send "%1"'
 SectionEnd
 

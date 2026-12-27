@@ -25,6 +25,7 @@ class TransferService extends ChangeNotifier {
 
   final DeviceStore store;
   final List<TransferItem> queue = [];
+  final Map<String, Future<void>> _deviceQueues = {};
   int _activeCount = 0;
 
   TransferService(this.store);
@@ -285,8 +286,9 @@ class TransferService extends ChangeNotifier {
     final batchId = 'batch-${DateTime.now().millisecondsSinceEpoch}-${prepared.length}';
     final batchCount = prepared.length;
 
+    final List<TransferItem> batchItems = [];
     for (final entry in prepared) {
-      final transferId = '${store.settings.deviceId}-${entry.file.path.hashCode.abs()}-${entry.size}';
+      final transferId = '${store.settings.deviceId}-${dev.id}-${entry.file.path.hashCode.abs()}-${entry.size}';
       final item = TransferItem(
         id: transferId,
         direction: 'send',
@@ -302,9 +304,47 @@ class TransferService extends ChangeNotifier {
         batchTotalBytes: batchTotalBytes,
       );
       queue.insert(0, item);
-      notifyListeners();
-      unawaited(_runTransfer(dev, item));
+      batchItems.add(item);
     }
+    notifyListeners();
+
+    final prevChain = _deviceQueues[dev.id] ?? Future.value();
+    _deviceQueues[dev.id] = prevChain.then((_) async {
+      for (final item in batchItems) {
+        if (item.cancelRequested) continue;
+        final latestDev = store.devices.firstWhere((d) => d.id == dev.id, orElse: () => dev);
+        await _runTransfer(latestDev, item);
+      }
+    });
+  }
+
+  Future<int> broadcastFiles(List<File> files) async {
+    final online = store.devices.where((d) => d.isOnline).toList();
+    if (online.isEmpty) {
+      throw Exception('No paired devices are currently online.');
+    }
+    for (final dev in online) {
+      unawaited(enqueueFiles(dev, files));
+    }
+    return online.length;
+  }
+
+  Future<int> broadcastText(String text) async {
+    final online = store.devices.where((d) => d.isOnline).toList();
+    if (online.isEmpty) {
+      throw Exception('No paired devices are currently online.');
+    }
+    int sent = 0;
+    for (final dev in online) {
+      try {
+        await sendText(dev, text);
+        sent++;
+      } catch (_) {}
+    }
+    if (sent == 0) {
+      throw Exception('Failed to deliver text to online devices.');
+    }
+    return sent;
   }
 
   Future<void> resumeTransfer(TransferItem item) async {
@@ -400,18 +440,34 @@ class TransferService extends ChangeNotifier {
         final chunk = await raf.read(toRead);
         if (chunk.isEmpty) break;
 
-        final chunkRes = await client.post(
-          Uri.parse('${dev.baseUrl}/api/upload/chunk?id=${Uri.encodeComponent(item.id)}&offset=$offset'),
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'X-Device-ID': store.settings.deviceId,
-            'X-Auth-Token': dev.authToken,
-          },
-          body: chunk,
-        ).timeout(const Duration(seconds: 30));
-
-        if (chunkRes.statusCode != 200) {
-          throw Exception(_extractError(chunkRes.body, 'Connection lost during upload.'));
+        http.Response? chunkRes;
+        Object? chunkErr;
+        for (int attempt = 0; attempt < 3; attempt++) {
+          if (attempt > 0) {
+            await Future.delayed(const Duration(milliseconds: 900));
+            dev = store.devices.firstWhere((d) => d.id == dev.id, orElse: () => dev);
+          }
+          try {
+            chunkRes = await client.post(
+              Uri.parse('${dev.baseUrl}/api/upload/chunk?id=${Uri.encodeComponent(item.id)}&offset=$offset'),
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Device-ID': store.settings.deviceId,
+                'X-Auth-Token': dev.authToken,
+              },
+              body: chunk,
+            ).timeout(const Duration(seconds: 30));
+            if (chunkRes.statusCode == 200) {
+              chunkErr = null;
+              break;
+            }
+            chunkErr = Exception(_extractError(chunkRes.body, 'Connection lost during upload.'));
+          } catch (e) {
+            chunkErr = e;
+          }
+        }
+        if (chunkErr != null || chunkRes == null || chunkRes.statusCode != 200) {
+          throw chunkErr ?? Exception('Connection lost during upload.');
         }
 
         offset += chunk.length;
@@ -529,7 +585,7 @@ class TransferService extends ChangeNotifier {
 
   Future<Map<String, dynamic>> checkGitHubUpdate() async {
     const repo = String.fromEnvironment('GITHUB_REPO', defaultValue: '');
-    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.5.1');
+    const currentVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.5.5');
     if (repo.isEmpty) {
       return {
         'current': currentVer,

@@ -165,16 +165,20 @@ func (rm *ResumeManager) InitOrResume(rec TransferState) (*TransferState, error)
 func (rm *ResumeManager) WriteChunk(id string, offset int64, body io.Reader) (int64, error) {
 	rm.mu.RLock()
 	rec, ok := rm.records[id]
+	partPath := ""
+	if ok {
+		partPath = rec.PartPath
+	}
 	rm.mu.RUnlock()
 	if !ok {
 		return 0, fmt.Errorf("transfer session not found")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(rec.PartPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(partPath), 0755); err != nil {
 		return 0, err
 	}
 
-	f, err := os.OpenFile(rec.PartPath, os.O_CREATE|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		return 0, fmt.Errorf("unable to open part file: %w", err)
 	}
@@ -232,7 +236,10 @@ func (rm *ResumeManager) Finalize(id string) (*TransferState, error) {
 
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
-	rec = rm.records[id]
+	rec, ok = rm.records[id]
+	if !ok {
+		return nil, fmt.Errorf("transfer was cancelled or removed")
+	}
 	rec.Status = "completed"
 	rec.ReceivedBytes = rec.TotalSize
 	rec.ErrorMessage = ""
@@ -240,6 +247,17 @@ func (rm *ResumeManager) Finalize(id string) (*TransferState, error) {
 	_ = rm.persistLocked()
 	cp := *rec
 	return &cp, nil
+}
+
+func (rm *ResumeManager) MarkPaused(id, msg string) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	if rec, ok := rm.records[id]; ok {
+		rec.Status = "paused"
+		rec.ErrorMessage = msg
+		rec.UpdatedAt = time.Now().Format(time.RFC3339)
+		_ = rm.persistLocked()
+	}
 }
 
 func (rm *ResumeManager) MarkFailed(id, msg string) {

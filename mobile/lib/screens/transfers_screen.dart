@@ -16,6 +16,7 @@ class TransfersScreen extends StatefulWidget {
 class _TransfersScreenState extends State<TransfersScreen> {
   String _mode = 'all'; // 'all', 'receive', 'send', 'active'
   String _catFilter = 'all';
+  String _deviceFilter = 'all';
   String _query = '';
   final TextEditingController _searchCtrl = TextEditingController();
 
@@ -212,6 +213,18 @@ class _TransfersScreenState extends State<TransfersScreen> {
           'active' => activeList,
           _ => all,
         };
+        final deviceNames = <String, String>{};
+        for (final t in all) {
+          if (t.deviceId.isNotEmpty) {
+            deviceNames[t.deviceId] = t.deviceName.isNotEmpty ? t.deviceName : t.deviceId;
+          }
+        }
+        if (_deviceFilter != 'all' && !deviceNames.containsKey(_deviceFilter)) {
+          _deviceFilter = 'all';
+        }
+        if (_deviceFilter != 'all') {
+          items = items.where((t) => t.deviceId == _deviceFilter).toList();
+        }
         if (_catFilter != 'all') {
           items = items.where((t) => _fileTypeMeta(t).cat == _catFilter).toList();
         }
@@ -335,6 +348,69 @@ class _TransfersScreenState extends State<TransfersScreen> {
               ),
             ),
 
+            // Per-Device Filter Strip (shown automatically when 2+ devices appear in transfers)
+            if (deviceNames.length >= 2)
+              SizedBox(
+                height: 34,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => setState(() => _deviceFilter = 'all'),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: _deviceFilter == 'all' ? cs.secondary.withValues(alpha: 0.16) : cs.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: _deviceFilter == 'all' ? cs.secondary : cs.outlineVariant),
+                          ),
+                          child: Text(
+                            'All Devices',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: _deviceFilter == 'all' ? FontWeight.w700 : FontWeight.w500,
+                              color: _deviceFilter == 'all' ? cs.secondary : cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    ...deviceNames.entries.map((e) {
+                      final sel = _deviceFilter == e.key;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () => setState(() => _deviceFilter = e.key),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: sel ? cs.secondary.withValues(alpha: 0.16) : cs.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: sel ? cs.secondary : cs.outlineVariant),
+                            ),
+                            child: Text(
+                              e.value,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
+                                color: sel ? cs.secondary : cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+
             // Dense IDM-Style Transfer List
             Expanded(
               child: items.isEmpty
@@ -425,10 +501,12 @@ class _TransfersScreenState extends State<TransfersScreen> {
                                               const SizedBox(height: 2),
                                               Row(
                                                 children: [
-                                                  Text(
-                                                    '${_fmtBytes(t.totalBytes)} • ${t.deviceName} • ',
-                                                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-                                                    overflow: TextOverflow.ellipsis,
+                                                  Flexible(
+                                                    child: Text(
+                                                      '${_fmtBytes(t.totalBytes)} • ${t.deviceName} • ',
+                                                      style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                                                      overflow: TextOverflow.ellipsis,
+                                                    ),
                                                   ),
                                                   Flexible(
                                                     child: Text(

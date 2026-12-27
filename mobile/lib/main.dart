@@ -175,6 +175,14 @@ class _QuickDropRootState extends State<QuickDropRoot> {
           themeMode: _resolveThemeMode(_store.settings.themeMode),
           theme: _buildLightTheme(),
           darkTheme: _buildDarkTheme(),
+          builder: (context, child) {
+            final mq = MediaQuery.of(context);
+            final clamped = mq.textScaler.clamp(minScaleFactor: 0.85, maxScaleFactor: 1.12);
+            return MediaQuery(
+              data: mq.copyWith(textScaler: clamped),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
           home: PermissionGateScreen(
             child: MainShell(store: _store, transferService: _transferService),
           ),
@@ -362,29 +370,18 @@ class _MainShellState extends State<MainShell> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          _DynamicPortPill(
-            store: widget.store,
-            transferService: widget.transferService,
-            onTapTransfers: () => _selectTab(1),
-          ),
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              transitionBuilder: (child, anim) {
-                final slide = Tween<Offset>(begin: const Offset(0, 0.02), end: Offset.zero).animate(anim);
-                return FadeTransition(
-                  opacity: anim,
-                  child: SlideTransition(position: slide, child: child),
-                );
-              },
-              child: pages[_tab],
-            ),
-          ),
-        ],
+      body: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 220),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (child, anim) {
+          final slide = Tween<Offset>(begin: const Offset(0, 0.02), end: Offset.zero).animate(anim);
+          return FadeTransition(
+            opacity: anim,
+            child: SlideTransition(position: slide, child: child),
+          );
+        },
+        child: pages[_tab],
       ),
       bottomNavigationBar: SafeArea(
         child: Padding(
@@ -502,167 +499,6 @@ class _SmoothNavItem extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _DynamicPortPill extends StatelessWidget {
-  final DeviceStore store;
-  final TransferService transferService;
-  final VoidCallback onTapTransfers;
-
-  const _DynamicPortPill({
-    required this.store,
-    required this.transferService,
-    required this.onTapTransfers,
-  });
-
-  String _fmtSpeed(double bps) {
-    if (bps <= 0) return '';
-    final mb = bps / (1024 * 1024);
-    if (mb >= 1) return '${mb.toStringAsFixed(1)} MB/s';
-    final kb = bps / 1024;
-    return '${kb.toStringAsFixed(0)} KB/s';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([store, transferService]),
-      builder: (context, _) {
-        TransferItem? active;
-        for (final t in transferService.queue) {
-          if (t.status == TransferStatus.inProgress || t.status == TransferStatus.queued) {
-            active = t;
-            break;
-          }
-        }
-        final onlineCount = store.devices.where((d) => d.isOnline).length;
-        final isActive = active != null;
-        final pct = isActive ? (active.progress * 100).round().clamp(0, 100) : 0;
-        final speed = isActive ? _fmtSpeed(active.speedBytesPerSec) : '';
-
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-          child: Center(
-            child: GestureDetector(
-              onTap: onTapTransfers,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 260),
-                curve: Curves.easeOutCubic,
-                width: isActive ? 316 : 186,
-                padding: EdgeInsets.symmetric(
-                  horizontal: isActive ? 14 : 12,
-                  vertical: isActive ? 8 : 5,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF0A0A0C),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: isActive
-                        ? const Color(0xFF0A84FF).withValues(alpha: 0.7)
-                        : Colors.white.withValues(alpha: 0.14),
-                    width: 0.8,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.25),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: isActive
-                    ? Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                active.direction == 'receive'
-                                    ? Icons.arrow_downward_rounded
-                                    : Icons.arrow_upward_rounded,
-                                size: 14,
-                                color: active.direction == 'receive'
-                                    ? const Color(0xFF30D158)
-                                    : const Color(0xFF0A84FF),
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  active.fileName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                speed.isNotEmpty ? '$pct% • $speed' : '$pct%',
-                                style: const TextStyle(
-                                  color: Color(0xFF64B5FF),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 5),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(99),
-                            child: LinearProgressIndicator(
-                              value: active.progress,
-                              minHeight: 3,
-                              backgroundColor: Colors.white.withValues(alpha: 0.14),
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                active.direction == 'receive'
-                                    ? const Color(0xFF30D158)
-                                    : const Color(0xFF0A84FF),
-                              ),
-                            ),
-                          ),
-                        ],
-                      )
-                    : Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: onlineCount > 0
-                                  ? const Color(0xFF30D158)
-                                  : const Color(0xFF636366),
-                            ),
-                          ),
-                          const SizedBox(width: 7),
-                          Flexible(
-                            child: Text(
-                              onlineCount > 0
-                                  ? '$onlineCount PC Online'
-                                  : 'QuickDrop Ready',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Color(0xFFF5F5F7),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 }

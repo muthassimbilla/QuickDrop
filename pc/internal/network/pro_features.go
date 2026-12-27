@@ -30,7 +30,7 @@ import (
 )
 
 var (
-	buildVersion = "v1.5.1"
+	buildVersion = "v1.5.4"
 	buildRepo    = ""
 )
 
@@ -89,6 +89,7 @@ func (s *Server) registerProRoutes(mux *http.ServeMux) {
 	// Transfer Queue Control
 	mux.HandleFunc("/local/api/transfers/clear", s.handleLocalClearTransfers)
 	mux.HandleFunc("/local/api/transfers/cancel", s.handleLocalCancelTransfer)
+	mux.HandleFunc("/local/api/transfers/resume", s.handleLocalResumeTransfer)
 
 	// Web Share Mode (LAN + Optional Public Internet Tunnel)
 	mux.HandleFunc("/local/api/webshare/status", s.handleLocalWebShareStatus)
@@ -113,6 +114,8 @@ func (s *Server) registerProRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/local/api/check-update", s.handleLocalCheckUpdate)
 	mux.HandleFunc("/local/api/open-url", s.handleLocalOpenURL)
 	mux.HandleFunc("/local/api/open-hub", s.handleLocalOpenHub)
+	mux.HandleFunc("/local/api/quick-send/pending", s.handleLocalQuickSendPending)
+	mux.HandleFunc("/local/api/quick-send/commit", s.handleLocalQuickSendCommit)
 }
 
 // ---------------------------------------------------------------------------
@@ -121,6 +124,21 @@ func (s *Server) registerProRoutes(mux *http.ServeMux) {
 func (s *Server) handleLocalClearTransfers(w http.ResponseWriter, r *http.Request) {
 	removed := s.resumer.ClearHistory()
 	writeJSON(w, http.StatusOK, map[string]any{"status": "cleared", "removed": removed})
+}
+
+func (s *Server) handleLocalResumeTransfer(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Transfer ID is required."})
+		return
+	}
+	if err := s.ResumeOutboundTransfer(req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "resuming"})
 }
 
 func (s *Server) handleLocalCancelTransfer(w http.ResponseWriter, r *http.Request) {
@@ -1374,4 +1392,173 @@ func (s *Server) handleLocalOpenHub(w http.ResponseWriter, r *http.Request) {
 	port := s.cfg.Get().Port
 	_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#send", port), 1020, 640)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---------------------------------------------------------------------------
+// 7. Windows Explorer Multi-File Right-Click Batch Debounce & Sequential Send
+// ---------------------------------------------------------------------------
+var (
+	qsMu      sync.Mutex
+	qsCollect []string
+	qsTimer   *time.Timer
+	qsPending   []string
+	qsDevMuLock sync.Mutex
+	qsDevMus    = map[string]*sync.Mutex{}
+)
+
+func getDeviceSendMutex(deviceID string) *sync.Mutex {
+	qsDevMuLock.Lock()
+	defer qsDevMuLock.Unlock()
+	m, ok := qsDevMus[deviceID]
+	if !ok {
+		m = &sync.Mutex{}
+		qsDevMus[deviceID] = m
+	}
+	return m
+}
+
+// EnqueueQuickSend collects 1..N paths from Windows Explorer right-click (which spawns
+// one process per selected file) into a single clean batch using a 450ms debounce window.
+func (s *Server) EnqueueQuickSend(paths []string) {
+	qsMu.Lock()
+	existing := make(map[string]struct{}, len(qsCollect))
+	for _, p := range qsCollect {
+		existing[p] = struct{}{}
+	}
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if _, ok := existing[p]; !ok {
+			qsCollect = append(qsCollect, p)
+			existing[p] = struct{}{}
+		}
+	}
+	if qsTimer != nil {
+		qsTimer.Stop()
+	}
+	qsTimer = time.AfterFunc(450*time.Millisecond, func() {
+		qsMu.Lock()
+		batch := append([]string(nil), qsCollect...)
+		qsCollect = nil
+		qsMu.Unlock()
+		if len(batch) == 0 {
+			return
+		}
+		s.dispatchQuickSendBatch(batch)
+	})
+	qsMu.Unlock()
+}
+
+func (s *Server) dispatchQuickSendBatch(batch []string) {
+	c := s.cfg.Get()
+	onlineMap := s.discovery.OnlinePeers()
+	var onlineDevs []config.TrustedDevice
+	for _, d := range c.TrustedDevices {
+		if _, ok := onlineMap[d.ID]; ok {
+			onlineDevs = append(onlineDevs, d)
+		}
+	}
+
+	port := c.Port
+	_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/send#send", port), 1020, 640)
+
+	if len(onlineDevs) == 1 {
+		dev := onlineDevs[0]
+		s.SwitchHubTab("all")
+		platform.ShowNotification("QuickDrop LAN", fmt.Sprintf("Sending %d item(s) to %s...", len(batch), dev.Name))
+		go s.sendBatchSequential(dev.ID, dev.Name, batch)
+		return
+	}
+
+	// 0 or 2+ devices online: store batch and show target picker modal inside Hub
+	qsMu.Lock()
+	qsPending = append([]string(nil), batch...)
+	qsMu.Unlock()
+	s.broadcast(map[string]any{
+		"type":  "quick_send_batch",
+		"paths": batch,
+	})
+}
+
+func (s *Server) sendBatchSequential(deviceID, deviceName string, paths []string) {
+	dmu := getDeviceSendMutex(deviceID)
+	dmu.Lock()
+	defer dmu.Unlock()
+	if err := s.EnsureDeviceOnline(deviceID); err != nil {
+		platform.ShowNotification("QuickDrop Send Failed", err.Error())
+		return
+	}
+	failed := 0
+	for _, p := range paths {
+		if err := s.SendPathToDevice(deviceID, p); err != nil {
+			failed++
+		}
+	}
+	if failed > 0 {
+		platform.ShowNotification("QuickDrop LAN", fmt.Sprintf("Finished sending to %s (%d failed).", deviceName, failed))
+	} else {
+		platform.ShowNotification("QuickDrop LAN", fmt.Sprintf("Sent %d item(s) to %s.", len(paths), deviceName))
+	}
+}
+
+func (s *Server) handleLocalQuickSendPending(w http.ResponseWriter, r *http.Request) {
+	qsMu.Lock()
+	batch := append([]string(nil), qsPending...)
+	qsMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"paths": batch})
+}
+
+func (s *Server) handleLocalQuickSendCommit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeviceID string   `json:"device_id"`
+		Paths    []string `json:"paths"`
+		Cancel   bool     `json:"cancel"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	qsMu.Lock()
+	if len(req.Paths) == 0 {
+		req.Paths = append([]string(nil), qsPending...)
+	}
+	qsPending = nil
+	qsMu.Unlock()
+	if req.Cancel || len(req.Paths) == 0 {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
+		return
+	}
+	if req.DeviceID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Please select an online device."})
+		return
+	}
+	if req.DeviceID == "__ALL__" {
+		onlineIDs := s.OnlineTrustedDeviceIDs()
+		if len(onlineIDs) == 0 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "No paired devices are online."})
+			return
+		}
+		devs := s.cfg.Get().TrustedDevices
+		for _, id := range onlineIDs {
+			name := "Device"
+			if d, ok := devs[id]; ok {
+				name = d.Name
+			}
+			go s.sendBatchSequential(id, name, req.Paths)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "started", "count": len(req.Paths), "targets": len(onlineIDs)})
+		return
+	}
+	if err := s.EnsureDeviceOnline(req.DeviceID); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
+	devName := "Device"
+	for _, d := range s.cfg.Get().TrustedDevices {
+		if d.ID == req.DeviceID {
+			devName = d.Name
+			break
+		}
+	}
+	go s.sendBatchSequential(req.DeviceID, devName, req.Paths)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "started", "count": len(req.Paths)})
 }

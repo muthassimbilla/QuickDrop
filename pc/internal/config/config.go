@@ -208,6 +208,25 @@ func (s *Store) UpsertDevice(dev TrustedDevice) error {
 	})
 }
 
+func (s *Store) UpdateDeviceEndpoint(id, ip string, port int) {
+	if id == "" || ip == "" {
+		return
+	}
+	s.mu.Lock()
+	dev, ok := s.data.TrustedDevices[id]
+	if !ok || (dev.LastIP == ip && (port <= 0 || dev.LastPort == port)) {
+		s.mu.Unlock()
+		return
+	}
+	dev.LastIP = ip
+	if port > 0 {
+		dev.LastPort = port
+	}
+	s.data.TrustedDevices[id] = dev
+	s.mu.Unlock()
+	_ = s.Save()
+}
+
 func (s *Store) SetDeviceTrusted(id string, trusted bool) error {
 	return s.Update(func(cfg *Settings) {
 		if dev, ok := cfg.TrustedDevices[id]; ok {

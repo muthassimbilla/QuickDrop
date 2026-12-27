@@ -112,6 +112,7 @@ func SetContextMenu(enable bool) error {
 		}
 		_ = k.SetStringValue("", "Send via QuickDrop")
 		_ = k.SetStringValue("Icon", exePath)
+		_ = k.SetStringValue("MultiSelectModel", "Player")
 		_ = k.Close()
 
 		ck, _, err := registry.CreateKey(registry.CURRENT_USER, r+`\command`, registry.SET_VALUE)

@@ -380,243 +380,323 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
         }
 
         final statusColor = dev.needsRepair
-            ? Colors.amber.shade700
-            : (dev.isOnline ? Colors.green : Colors.grey);
+            ? const Color(0xFFFF9F0A)
+            : (dev.isOnline ? const Color(0xFF30D158) : cs.onSurfaceVariant);
         final statusLabel = dev.needsRepair
-            ? 'Re-Pair Needed'
+            ? 'Re-Pair'
             : (dev.isOnline ? 'Online' : 'Offline');
 
         return Scaffold(
           appBar: AppBar(
-            title: Text(dev.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+            toolbarHeight: 48,
+            title: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    dev.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: statusColor.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(width: 6, height: 6, decoration: BoxDecoration(shape: BoxShape.circle, color: statusColor)),
+                      const SizedBox(width: 4),
+                      Text(statusLabel, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: statusColor)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
             actions: [
               IconButton(
-                icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent, size: 21),
                 tooltip: 'Remove Device',
                 onPressed: () => _removeDevice(dev),
               ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
-            children: [
-              // Device Info Header Card
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.55)),
-                ),
-                child: Column(
-                  children: [
-                    Row(
+          body: SafeArea(
+            top: false,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxHeight < 640;
+                final gap = compact ? 8.0 : 12.0;
+                final pad = compact ? 10.0 : 14.0;
+                return SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(14, compact ? 4 : 8, 14, compact ? 10 : 14),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: (constraints.maxHeight - 20).clamp(0, double.infinity)),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        CircleAvatar(
-                          radius: 24,
-                          backgroundColor: cs.primaryContainer,
-                          foregroundColor: cs.onPrimaryContainer,
-                          child: Icon(dev.deviceType == 'pc' ? Icons.computer_rounded : Icons.smartphone_rounded, size: 26),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // 1. Compact Device Identity + Auto-Accept Bar
+                            Container(
+                              padding: EdgeInsets.symmetric(horizontal: pad, vertical: compact ? 8 : 10),
+                              decoration: BoxDecoration(
+                                color: cs.surfaceContainerLow,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.65)),
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 36,
+                                    height: 36,
+                                    decoration: BoxDecoration(
+                                      color: cs.primaryContainer,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Icon(
+                                      dev.deviceType == 'pc' ? Icons.computer_rounded : Icons.smartphone_rounded,
+                                      size: 20,
+                                      color: cs.onPrimaryContainer,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '${dev.ip}:${dev.port}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                                        ),
+                                        Text(
+                                          'Auto-accept incoming files',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Transform.scale(
+                                    scale: 0.86,
+                                    child: Switch(
+                                      value: dev.trusted,
+                                      onChanged: (v) => widget.store.setDeviceTrusted(dev.id, v),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            SizedBox(height: gap),
+
+                            // 2. Quick Send & Tools (2 Compact Rows — Fits Everything on 1 Screen!)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 2, bottom: 6),
+                              child: Text(
+                                'SEND & TOOLS',
+                                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 1.0, color: cs.onSurfaceVariant),
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _CompactTile(
+                                    icon: Icons.photo_library_rounded,
+                                    label: 'Photos',
+                                    tint: const Color(0xFF0A84FF),
+                                    compact: compact,
+                                    onTap: () => _sendFiles(dev, type: FileType.media),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _CompactTile(
+                                    icon: Icons.insert_drive_file_rounded,
+                                    label: 'Files',
+                                    tint: const Color(0xFF30D158),
+                                    compact: compact,
+                                    onTap: () => _sendFiles(dev, type: FileType.any),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _CompactTile(
+                                    icon: Icons.folder_rounded,
+                                    label: 'Folder',
+                                    tint: const Color(0xFFFF9F0A),
+                                    compact: compact,
+                                    onTap: () => _sendFolder(dev),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _CompactTile(
+                                    icon: Icons.content_paste_go_rounded,
+                                    label: 'Clipboard',
+                                    tint: const Color(0xFFBF5AF2),
+                                    compact: compact,
+                                    onTap: () => _sendClipboard(dev),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _CompactTile(
+                                    icon: Icons.text_fields_rounded,
+                                    label: 'Send Text',
+                                    tint: const Color(0xFF5E5CE6),
+                                    compact: compact,
+                                    onTap: () => _sendCustomText(dev),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _CompactTile(
+                                    icon: Icons.screenshot_monitor_rounded,
+                                    label: 'Screenshot',
+                                    tint: const Color(0xFF32ADE6),
+                                    compact: compact,
+                                    onTap: () => _capturePcScreenshot(dev),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _CompactTile(
+                                    icon: Icons.open_in_browser_rounded,
+                                    label: 'Open Link',
+                                    tint: const Color(0xFFFF375F),
+                                    compact: compact,
+                                    onTap: () => _openLinkOnPc(dev),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(dev.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                              const SizedBox(height: 2),
-                              Text('${dev.ip}:${dev.port}', style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
-                            ],
-                          ),
-                        ),
+                        SizedBox(height: gap),
+
+                        // 3. Compact Apple Control-Center Media & Volume Remote (Always Visible on Screen 1!)
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                          padding: EdgeInsets.all(pad),
                           decoration: BoxDecoration(
-                            color: statusColor.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(20),
+                            color: cs.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.65)),
                           ),
-                          child: Row(
+                          child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: statusColor)),
-                              const SizedBox(width: 6),
-                              Text(statusLabel, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: statusColor)),
+                              Row(
+                                children: [
+                                  Icon(Icons.settings_remote_rounded, size: 16, color: cs.primary),
+                                  const SizedBox(width: 6),
+                                  const Expanded(
+                                    child: Text(
+                                      'Media & Volume Remote',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: () => _runRemote(dev, 'lock_screen', 'Lock PC'),
+                                    icon: const Icon(Icons.lock_rounded, size: 14),
+                                    label: const Text('Lock PC', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      backgroundColor: cs.surfaceContainerHigh,
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(99)),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              SizedBox(height: compact ? 8 : 12),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _RemoteBtn(
+                                      icon: Icons.skip_previous_rounded,
+                                      label: 'Prev',
+                                      compact: compact,
+                                      onTap: () => _runRemote(dev, 'prev_track', 'Previous'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    flex: 2,
+                                    child: _RemoteBtn(
+                                      icon: Icons.play_arrow_rounded,
+                                      label: 'Play / Pause',
+                                      primary: true,
+                                      compact: compact,
+                                      onTap: () => _runRemote(dev, 'play_pause', 'Play/Pause'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _RemoteBtn(
+                                      icon: Icons.skip_next_rounded,
+                                      label: 'Next',
+                                      compact: compact,
+                                      onTap: () => _runRemote(dev, 'next_track', 'Next'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _RemoteBtn(
+                                      icon: Icons.volume_down_rounded,
+                                      label: 'Vol -',
+                                      compact: compact,
+                                      onTap: () => _runRemote(dev, 'vol_down', 'Volume Down'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _RemoteBtn(
+                                      icon: Icons.volume_off_rounded,
+                                      label: 'Mute',
+                                      compact: compact,
+                                      onTap: () => _runRemote(dev, 'vol_mute', 'Mute'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _RemoteBtn(
+                                      icon: Icons.volume_up_rounded,
+                                      label: 'Vol +',
+                                      compact: compact,
+                                      onTap: () => _runRemote(dev, 'vol_up', 'Volume Up'),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ],
                           ),
                         ),
                       ],
                     ),
-                    const Divider(height: 22),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Auto-Accept Files from This Device', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                      subtitle: const Text('Skip confirmation prompt for incoming transfers', style: TextStyle(fontSize: 12)),
-                      value: dev.trusted,
-                      onChanged: (v) => widget.store.setDeviceTrusted(dev.id, v),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 22),
-
-              Text(
-                'SEND TO ${dev.name.toUpperCase()}',
-                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, letterSpacing: 1.1, color: cs.onSurfaceVariant),
-              ),
-              const SizedBox(height: 10),
-
-              GridView.count(
-                crossAxisCount: 2,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-                childAspectRatio: 1.45,
-                children: [
-                  _DetailActionTile(
-                    icon: Icons.photo_library_rounded,
-                    label: 'Photos & Videos',
-                    tint: Colors.blue,
-                    onTap: () => _sendFiles(dev, type: FileType.media),
                   ),
-                  _DetailActionTile(
-                    icon: Icons.insert_drive_file_rounded,
-                    label: 'Any Files',
-                    tint: Colors.teal,
-                    onTap: () => _sendFiles(dev, type: FileType.any),
-                  ),
-                  _DetailActionTile(
-                    icon: Icons.folder_rounded,
-                    label: 'Whole Folder',
-                    tint: Colors.amber.shade700,
-                    onTap: () => _sendFolder(dev),
-                  ),
-                  _DetailActionTile(
-                    icon: Icons.content_paste_go_rounded,
-                    label: 'Send Clipboard',
-                    tint: Colors.purple,
-                    onTap: () => _sendClipboard(dev),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.tonalIcon(
-                  onPressed: () => _sendCustomText(dev),
-                  icon: const Icon(Icons.text_fields_rounded),
-                  label: const Text('Type & Send Text (Auto-Copy on PC)', style: TextStyle(fontWeight: FontWeight.w600)),
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Text(
-                'PC Companion Tools',
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.tonalIcon(
-                      onPressed: () => _capturePcScreenshot(dev),
-                      icon: const Icon(Icons.screenshot_monitor_rounded, size: 19),
-                      label: const Text('PC Screenshot', style: TextStyle(fontWeight: FontWeight.w600)),
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton.tonalIcon(
-                      onPressed: () => _openLinkOnPc(dev),
-                      icon: const Icon(Icons.open_in_browser_rounded, size: 19),
-                      label: const Text('Open Link', style: TextStyle(fontWeight: FontWeight.w600)),
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.55)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.settings_remote_rounded, size: 18, color: cs.primary),
-                        const SizedBox(width: 8),
-                        Text(
-                          'PC Media & Volume Remote',
-                          style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        IconButton.filledTonal(
-                          tooltip: 'Previous',
-                          onPressed: () => _runRemote(dev, 'prev_track', 'Previous'),
-                          icon: const Icon(Icons.skip_previous_rounded),
-                        ),
-                        IconButton.filled(
-                          tooltip: 'Play / Pause',
-                          onPressed: () => _runRemote(dev, 'play_pause', 'Play/Pause'),
-                          icon: const Icon(Icons.play_arrow_rounded),
-                        ),
-                        IconButton.filledTonal(
-                          tooltip: 'Next',
-                          onPressed: () => _runRemote(dev, 'next_track', 'Next'),
-                          icon: const Icon(Icons.skip_next_rounded),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        IconButton.outlined(
-                          tooltip: 'Volume Down',
-                          onPressed: () => _runRemote(dev, 'vol_down', 'Volume Down'),
-                          icon: const Icon(Icons.volume_down_rounded),
-                        ),
-                        IconButton.outlined(
-                          tooltip: 'Mute',
-                          onPressed: () => _runRemote(dev, 'vol_mute', 'Mute'),
-                          icon: const Icon(Icons.volume_off_rounded),
-                        ),
-                        IconButton.outlined(
-                          tooltip: 'Volume Up',
-                          onPressed: () => _runRemote(dev, 'vol_up', 'Volume Up'),
-                          icon: const Icon(Icons.volume_up_rounded),
-                        ),
-                        IconButton.outlined(
-                          tooltip: 'Lock PC',
-                          onPressed: () => _runRemote(dev, 'lock_screen', 'Lock PC'),
-                          icon: const Icon(Icons.lock_rounded),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
+                );
+              },
+            ),
           ),
         );
       },
@@ -624,52 +704,103 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
   }
 }
 
-class _DetailActionTile extends StatelessWidget {
+class _CompactTile extends StatelessWidget {
   final IconData icon;
   final String label;
   final Color tint;
+  final bool compact;
   final VoidCallback onTap;
 
-  const _DetailActionTile({
+  const _CompactTile({
     required this.icon,
     required this.label,
     required this.tint,
+    required this.compact,
     required this.onTap,
   });
-
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Material(
       color: cs.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(14),
       child: InkWell(
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(14),
         onTap: onTap,
         child: Container(
+          padding: EdgeInsets.symmetric(horizontal: 6, vertical: compact ? 9 : 12),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.55)),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.65)),
           ),
-          padding: const EdgeInsets.all(14),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                padding: const EdgeInsets.all(11),
+                padding: EdgeInsets.all(compact ? 7 : 8),
                 decoration: BoxDecoration(
                   color: tint.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(icon, size: 24, color: tint),
+                child: Icon(icon, size: compact ? 18 : 20, color: tint),
               ),
-              const SizedBox(height: 10),
+              SizedBox(height: compact ? 5 : 6),
               Text(
                 label,
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 11.5),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RemoteBtn extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool primary;
+  final bool compact;
+  final VoidCallback onTap;
+
+  const _RemoteBtn({
+    required this.icon,
+    required this.label,
+    this.primary = false,
+    required this.compact,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bg = primary ? cs.primary : cs.surfaceContainerHigh;
+    final fg = primary ? cs.onPrimary : cs.onSurface;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 9 : 11),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 18, color: fg),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: fg),
+                ),
               ),
             ],
           ),

@@ -23,6 +23,7 @@ type DiscoveryService struct {
 	discoverPort int
 	peers        map[string]PeerBeacon
 	stopCh       chan struct{}
+	OnPeerUpdate func(PeerBeacon)
 }
 
 func NewDiscoveryService(deviceID, deviceName string, httpPort, discoveryPort int) *DiscoveryService {
@@ -117,8 +118,13 @@ func (d *DiscoveryService) listenLoop() {
 			b.LastSeen = time.Now().Unix()
 
 			d.mu.Lock()
+			prev, existed := d.peers[b.DeviceID]
 			d.peers[b.DeviceID] = b
+			cb := d.OnPeerUpdate
 			d.mu.Unlock()
+			if cb != nil && (!existed || prev.IP != b.IP || prev.Port != b.Port) {
+				go cb(b)
+			}
 		}
 	}
 }
@@ -128,15 +134,52 @@ func (d *DiscoveryService) broadcastLoop() {
 	defer ticker.Stop()
 
 	payload, _ := json.Marshal(d.self)
-	dst := &net.UDPAddr{IP: net.IPv4bcast, Port: d.discoverPort}
 
-	send := func() {
+	sendTo := func(ip net.IP) {
+		dst := &net.UDPAddr{IP: ip, Port: d.discoverPort}
 		conn, err := net.DialUDP("udp4", nil, dst)
 		if err != nil {
 			return
 		}
 		_, _ = conn.Write(payload)
 		_ = conn.Close()
+	}
+
+	send := func() {
+		sendTo(net.IPv4bcast)
+		seen := map[string]bool{"255.255.255.255": true}
+		ifaces, err := net.Interfaces()
+		if err != nil {
+			return
+		}
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				ipNet, ok := a.(*net.IPNet)
+				if !ok {
+					continue
+				}
+				ip4 := ipNet.IP.To4()
+				if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || len(ipNet.Mask) != 4 {
+					continue
+				}
+				bcast := make(net.IP, 4)
+				for i := 0; i < 4; i++ {
+					bcast[i] = ip4[i] | ^ipNet.Mask[i]
+				}
+				key := bcast.String()
+				if !seen[key] {
+					seen[key] = true
+					sendTo(bcast)
+				}
+			}
+		}
 	}
 
 	send()
