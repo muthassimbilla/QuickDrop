@@ -66,9 +66,11 @@ const (
 	wsExAppWindow      = 0x00040000
 	dwmwaCornerPref    = 33
 	dwmwcpDoNotRound   = 1
+	dwmwcpRound        = 2
 	swpNoActivate      = 0x0010
 	swpFrameChanged    = 0x0020
 	smCxScreen         = 0
+	smCyScreen         = 1
 )
 
 var origWndProc uintptr
@@ -132,6 +134,29 @@ func focusExistingWindowByTitle(title string) bool {
 	procShowWindow.Call(hwnd, swRestore)
 	procSetForegroundWindow.Call(hwnd)
 	return true
+}
+
+// ShowStartupSplash displays a sleek borderless QuickDrop LAN splash popup (no titlebar/buttons)
+// that closes automatically into the system tray.
+func ShowStartupSplash(port int) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/local/splash", port)
+	cmd := exec.Command(exePath,
+		"--ui-window",
+		"--url", url,
+		"--title", "QuickDrop LAN Splash",
+		"--w", "336",
+		"--h", "156",
+		"--fixed", "1",
+		"--topmost", "1",
+		"--keepalive", "0",
+		"--hidden", "0",
+		"--splash", "1",
+	)
+	_ = cmd.Start()
 }
 
 // PrewarmHubWindow starts the main QuickDrop Hub window hidden in the background so opening it later is 0ms instant.
@@ -256,6 +281,7 @@ func RunNativeWindowFromArgs(args []string) {
 	keepalive := fs.Int("keepalive", 0, "Hide instead of close on X")
 	hidden := fs.Int("hidden", 0, "Start hidden for 0ms pre-warm")
 	pill := fs.Int("pill", 0, "Frameless top-center Dynamic Island pill")
+	splash := fs.Int("splash", 0, "Frameless centered startup splash card")
 	_ = fs.Parse(args)
 
 	if *urlStr == "" {
@@ -307,6 +333,9 @@ func RunNativeWindowFromArgs(args []string) {
 		if *pill == 1 {
 			applyTopNotchPillStyle(hwnd)
 			positionDynamicPill(hwnd, 160, 16, 10)
+		} else if *splash == 1 {
+			applyTopNotchPillStyle(hwnd)
+			positionCenteredSplash(hwnd, *width, *height, 20)
 		} else {
 			applyNativeWindowChrome(hwnd, dark, *topmost == 1)
 		}
@@ -320,7 +349,7 @@ func RunNativeWindowFromArgs(args []string) {
 		}
 	}
 
-	if *pill != 1 {
+	if *pill != 1 && *splash != 1 {
 		hint := webview2.HintNone
 		if *fixed == 1 {
 			hint = webview2.HintFixed
@@ -343,6 +372,11 @@ func RunNativeWindowFromArgs(args []string) {
 			} else {
 				positionDynamicPill(hwnd, 160, 16, 10)
 			}
+		})
+	})
+	_ = w.Bind("qdCloseSplash", func() {
+		w.Dispatch(func() {
+			w.Terminate()
 		})
 	})
 	w.Init(nativeLockdownJS)
@@ -385,6 +419,39 @@ func positionDynamicPill(hwnd uintptr, logicalW, logicalH, logicalRadius int) {
 	procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), 0, uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
 	// Flat top edge flush against screen top (y = 0) with rounded bottom corners
 	rgn, _, _ := procCreateRoundRectRgn.Call(0, uintptr(int32(-r)), uintptr(w+1), uintptr(h+1), uintptr(r*2), uintptr(r*2))
+	if rgn != 0 {
+		procSetWindowRgn.Call(hwnd, rgn, 1)
+	}
+}
+
+func positionCenteredSplash(hwnd uintptr, logicalW, logicalH, logicalRadius int) {
+	dpi := uintptr(96)
+	if procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d >= 96 && d <= 384 {
+			dpi = d
+		}
+	}
+	scale := func(v int) int {
+		return int((int64(v)*int64(dpi) + 48) / 96)
+	}
+	w := scale(logicalW)
+	h := scale(logicalH)
+	r := scale(logicalRadius)
+	screenW, _, _ := procGetSystemMetrics.Call(smCxScreen)
+	screenH, _, _ := procGetSystemMetrics.Call(smCyScreen)
+	x := (int(screenW) - w) / 2
+	y := (int(screenH) - h) / 2
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	cornerPref := int32(dwmwcpRound)
+	procDwmSetWindowAttr.Call(hwnd, dwmwaCornerPref, uintptr(unsafe.Pointer(&cornerPref)), unsafe.Sizeof(cornerPref))
+	hwndTopmost := ^uintptr(0)
+	procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
+	rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(r*2), uintptr(r*2))
 	if rgn != 0 {
 		procSetWindowRgn.Call(hwnd, rgn, 1)
 	}

@@ -144,6 +144,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/local/settings", s.handleLocalSettingsPage)
 	mux.HandleFunc("/local/approval", s.handleLocalApprovalPage)
 	mux.HandleFunc("/local/bubble", s.handleLocalBubblePage)
+	mux.HandleFunc("/local/splash", s.handleLocalSplashPage)
 	mux.HandleFunc("/local/api/device/permissions", s.handleLocalDevicePermissions)
 	mux.HandleFunc("/local/api/send-screenshot", s.handleLocalSendScreenshot)
 	mux.HandleFunc("/local/api/copy-text", s.handleLocalCopyText)
@@ -1578,6 +1579,97 @@ func (s *Server) handleLocalClearClipboard(w http.ResponseWriter, r *http.Reques
 	s.clipMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 }
+
+func (s *Server) handleLocalSplashPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(renderThemedHTML(splashHTML))
+}
+
+const splashHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>QuickDrop LAN Splash</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1c1c1e;
+    --sub: #6e6e73;
+    --border: rgba(0, 0, 0, 0.08);
+    --track: #e5e5ea;
+    --blue: #007aff;
+  }
+  html.dark {
+    --bg: #1c1c1e;
+    --fg: #f5f5f7;
+    --sub: #98989d;
+    --border: rgba(255, 255, 255, 0.12);
+    --track: #2c2c2e;
+    --blue: #0a84ff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  .card {
+    width: 100%; height: 100%;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 20px 22px;
+    display: flex; flex-direction: column; justify-content: center; gap: 14px;
+    opacity: 1; transition: opacity 280ms ease;
+  }
+  .card.fade { opacity: 0; }
+  .top { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 52px; height: 52px; border-radius: 14px; flex-shrink: 0;
+    box-shadow: 0 8px 20px rgba(0, 122, 255, 0.25);
+  }
+  .title { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
+  .sub { font-size: 12px; color: var(--sub); margin-top: 2px; }
+  .bar-bg {
+    width: 100%; height: 5px; border-radius: 99px;
+    background: var(--track); overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%; width: 0%; border-radius: 99px;
+    background: linear-gradient(90deg, #0051d5, var(--blue), #30d158);
+    animation: loadBar 1.9s cubic-bezier(.22,.61,.36,1) forwards;
+  }
+  @keyframes loadBar {
+    0% { width: 8%; }
+    65% { width: 82%; }
+    100% { width: 100%; }
+  }
+  .foot { font-size: 11px; color: var(--sub); display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+  <div class="card" id="card">
+    <div class="top">
+      <img class="logo" src="/local/logo.png" alt="QuickDrop">
+      <div>
+        <div class="title">QuickDrop LAN</div>
+        <div class="sub">Ready on your local network</div>
+      </div>
+    </div>
+    <div class="bar-bg"><div class="bar-fill"></div></div>
+    <div class="foot"><span>Starting background service...</span><span>System Tray</span></div>
+  </div>
+<script>
+  setTimeout(function() {
+    var c = document.getElementById('card');
+    if (c) c.classList.add('fade');
+    setTimeout(function() {
+      if (window.qdCloseSplash) window.qdCloseSplash();
+      else window.close();
+    }, 280);
+  }, 1950);
+</script>
+</body>
+</html>`
 
 func (s *Server) handleLocalBubblePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -3074,21 +3166,97 @@ async function cancelTransfer(id) {
   loadState();
 }
 async function checkUpdates() {
+  let ov = document.getElementById('qdUpdModal');
+  if (ov) ov.remove();
+  ov = document.createElement('div');
+  ov.id = 'qdUpdModal';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.48);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
+  const closeModal = () => { if (ov) ov.remove(); };
+  ov.innerHTML =
+    '<style>@keyframes qdSpin{to{transform:rotate(360deg)}}</style>' +
+    '<div style="background:var(--surface);border:1px solid var(--border);border-radius:18px;max-width:360px;width:100%;padding:22px 20px;text-align:center;box-shadow:0 24px 54px rgba(0,0,0,0.34);">' +
+      '<img src="/local/logo.png" style="width:52px;height:52px;border-radius:14px;margin-bottom:12px;box-shadow:0 6px 16px rgba(0,122,255,0.22);" alt="">' +
+      '<div id="updBadge" style="display:flex;justify-content:center;margin-bottom:10px;"><div style="width:26px;height:26px;border:3px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:qdSpin .75s linear infinite;"></div></div>' +
+      '<div id="updTitle" style="font-size:16px;font-weight:800;margin-bottom:6px;">Checking for Updates...</div>' +
+      '<div id="updDesc" style="font-size:12.5px;color:var(--muted);line-height:1.45;margin-bottom:16px;">Contacting GitHub Releases for the latest QuickDrop LAN version.</div>' +
+      '<div id="updActs" style="display:flex;justify-content:center;gap:8px;"><button id="updCancel" class="btn sec xs">Cancel</button></div>' +
+    '</div>';
+  document.body.appendChild(ov);
+  ov.querySelector('#updCancel').onclick = closeModal;
+
+  const setResult = (badgeHtml, title, desc, buttonsHtml, onWire) => {
+    if (!document.body.contains(ov)) return;
+    ov.querySelector('#updBadge').innerHTML = badgeHtml;
+    ov.querySelector('#updTitle').textContent = title;
+    ov.querySelector('#updDesc').textContent = desc;
+    ov.querySelector('#updActs').innerHTML = buttonsHtml;
+    if (onWire) onWire();
+  };
+
   try {
     const r = await fetch('/local/api/check-update');
-    const d = await r.json().catch(()=>({}));
-    if (!r.ok) return showPopup('Update Check Failed', d.error || 'Could not contact GitHub.');
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      setResult(
+        '<span style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:rgba(255,59,48,0.14);color:#ff3b30;font-weight:800;">!</span>',
+        'Update Check Failed',
+        d.error || 'Could not contact GitHub Releases.',
+        '<button id="updClose" class="btn sec xs">Close</button><button id="updRetry" class="btn xs">Retry</button>',
+        () => {
+          ov.querySelector('#updClose').onclick = closeModal;
+          ov.querySelector('#updRetry').onclick = () => checkUpdates();
+        }
+      );
+      return;
+    }
     if (d.update_available && d.release_url) {
-      const ok = await showPopup('Update Available (' + d.latest_version + ')', d.message + '. Download the latest installer now?', { confirm: true, confirmLabel: 'Download' });
-      if (ok) fetch('/local/api/open-url', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: d.release_url }) });
+      setResult(
+        '<span style="display:inline-flex;align-items:center;padding:3px 10px;border-radius:99px;background:rgba(0,122,255,0.14);color:var(--accent);font-size:11.5px;font-weight:800;">NEW ' + escapeHtml(d.latest_version || '') + '</span>',
+        'Update Available',
+        d.message || ('Version ' + d.latest_version + ' is ready to download.'),
+        '<button id="updLater" class="btn sec xs">Later</button><button id="updDl" class="btn xs">Download Update</button>',
+        () => {
+          ov.querySelector('#updLater').onclick = closeModal;
+          ov.querySelector('#updDl').onclick = () => {
+            fetch('/local/api/open-url', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: d.release_url }) });
+            closeModal();
+          };
+        }
+      );
     } else if (d.release_url && (d.message || '').includes('No PC GitHub Release')) {
-      const ok = await showPopup('No Release Found', d.message, { confirm: true, confirmLabel: 'Open Releases' });
-      if (ok) fetch('/local/api/open-url', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: d.release_url }) });
+      setResult(
+        '<span style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:rgba(255,159,10,0.16);color:#ff9f0a;font-weight:800;">i</span>',
+        'No Release Found',
+        d.message,
+        '<button id="updClose" class="btn sec xs">Close</button><button id="updOpen" class="btn xs">Open Releases</button>',
+        () => {
+          ov.querySelector('#updClose').onclick = closeModal;
+          ov.querySelector('#updOpen').onclick = () => {
+            fetch('/local/api/open-url', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: d.release_url }) });
+            closeModal();
+          };
+        }
+      );
     } else {
-      showPopup('Up to Date', d.message || ('You are running ' + (d.current_version || 'the latest version') + '.'));
+      setResult(
+        '<span style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:rgba(48,209,88,0.16);color:#30d158;font-size:16px;font-weight:800;">&#10003;</span>',
+        'QuickDrop LAN is Up to Date',
+        d.message || ('You are running ' + (d.current_version || 'the latest version') + '.'),
+        '<button id="updDone" class="btn xs">Done</button>',
+        () => { ov.querySelector('#updDone').onclick = closeModal; }
+      );
     }
   } catch (e) {
-    showPopup('Update Check Failed', 'Could not connect to the update service.');
+    setResult(
+      '<span style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:rgba(255,59,48,0.14);color:#ff3b30;font-weight:800;">!</span>',
+      'Connection Error',
+      'Could not reach the update service. Check your internet connection and try again.',
+      '<button id="updClose" class="btn sec xs">Close</button><button id="updRetry" class="btn xs">Retry</button>',
+      () => {
+        ov.querySelector('#updClose').onclick = closeModal;
+        ov.querySelector('#updRetry').onclick = () => checkUpdates();
+      }
+    );
   }
 }
 

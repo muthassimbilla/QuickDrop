@@ -107,31 +107,180 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   }
 
   Future<void> _checkUpdates() async {
-    try {
-      final info = await widget.transferService.checkGitHubUpdate();
-      if (!mounted) return;
-      final avail = info['update_available'] == true;
-      final url = (info['url'] ?? '').toString();
-      if (avail && url.isNotEmpty) {
-        final go = await AppDialog.confirm(
-          context,
-          title: 'Update Available (${info['latest']})',
-          message: '${info['message']}. Download the latest APK now?',
-          confirmLabel: 'Download',
+    bool started = false;
+    bool checking = true;
+    Map<String, dynamic>? info;
+    String? errMsg;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDlgState) {
+            Future<void> runCheck() async {
+              setDlgState(() {
+                checking = true;
+                info = null;
+                errMsg = null;
+              });
+              try {
+                final res = await widget.transferService.checkGitHubUpdate();
+                if (!ctx.mounted) return;
+                setDlgState(() {
+                  checking = false;
+                  info = res;
+                });
+              } catch (e) {
+                if (!ctx.mounted) return;
+                setDlgState(() {
+                  checking = false;
+                  errMsg = e.toString().replaceFirst('Exception: ', '');
+                });
+              }
+            }
+
+            if (!started) {
+              started = true;
+              Future.microtask(runCheck);
+            }
+
+            final cs = Theme.of(ctx).colorScheme;
+            final avail = info?['update_available'] == true;
+            final url = (info?['url'] ?? '').toString();
+            final latest = (info?['latest'] ?? '').toString();
+            final msg = (info?['message'] ?? 'You are running the latest version.').toString();
+
+            return AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+              contentPadding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Image.asset('assets/logo.png', width: 54, height: 54, fit: BoxFit.cover),
+                  ),
+                  const SizedBox(height: 14),
+                  if (checking) ...[
+                    SizedBox(
+                      width: 26,
+                      height: 26,
+                      child: CircularProgressIndicator(strokeWidth: 2.8, color: cs.primary),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Checking for Updates...',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Checking GitHub Releases for the latest QuickDrop LAN APK.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+                    ),
+                  ] else if (errMsg != null) ...[
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.redAccent.withValues(alpha: 0.14),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 24),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('Update Check Failed', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 6),
+                    Text(errMsg!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+                  ] else if (avail && url.isNotEmpty) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: cs.primary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        'NEW $latest',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: cs.primary),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('Update Available', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 6),
+                    Text(msg, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+                  ] else ...[
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF30D158).withValues(alpha: 0.15),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.check_rounded, color: Color(0xFF30D158), size: 24),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('QuickDrop is Up to Date', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 6),
+                    Text(msg, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+                  ],
+                ],
+              ),
+              actionsAlignment: MainAxisAlignment.center,
+              actions: [
+                if (checking)
+                  OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel'))
+                else if (errMsg != null) ...[
+                  OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                  const SizedBox(width: 8),
+                  FilledButton(onPressed: runCheck, child: const Text('Retry')),
+                ] else if (avail && url.isNotEmpty) ...[
+                  OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Later')),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      await NativeBridge.openUrl(url);
+                    },
+                    child: const Text('Download APK'),
+                  ),
+                ] else
+                  FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done')),
+              ],
+            );
+          },
         );
-        if (go) await NativeBridge.openUrl(url);
-      } else {
-        await AppDialog.success(
-          context,
-          title: 'Up to Date',
-          message: (info['message'] ?? 'You are running the latest version.').toString(),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        await AppDialog.error(context, title: 'Update Check Failed', message: e.toString());
-      }
-    }
+      },
+    );
+  }
+
+  Widget _themePillOption(ColorScheme cs, String value, String label, String current, VoidCallback onTap) {
+    final active = value == current;
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          height: 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? cs.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.fade,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+              color: active ? Colors.white : cs.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _sectionHeader(ColorScheme cs, String title) {
@@ -158,7 +307,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    const appVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.4.8');
+    const appVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.5.12');
     return AnimatedBuilder(
       animation: widget.store,
       builder: (context, _) {
@@ -192,39 +341,43 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
             Container(
               decoration: BoxDecoration(
                 color: cs.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.7)),
               ),
-              padding: const EdgeInsets.all(15),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
                 children: [
-                  const Text('App Theme', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Follows your phone Light/Dark theme automatically when set to System.',
-                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'system', label: Text('System'), icon: Icon(Icons.brightness_auto_rounded, size: 16)),
-                        ButtonSegment(value: 'light', label: Text('Light'), icon: Icon(Icons.light_mode_rounded, size: 16)),
-                        ButtonSegment(value: 'dark', label: Text('Dark'), icon: Icon(Icons.dark_mode_rounded, size: 16)),
-                      ],
-                      selected: {s.themeMode},
-                      onSelectionChanged: (val) {
-                        s.themeMode = val.first;
-                        widget.store.saveSettings();
-                      },
+                  const Text('Theme', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Row(
+                        children: [
+                          _themePillOption(cs, 'system', 'System', s.themeMode, () {
+                            s.themeMode = 'system';
+                            widget.store.saveSettings();
+                          }),
+                          _themePillOption(cs, 'light', 'Light', s.themeMode, () {
+                            s.themeMode = 'light';
+                            widget.store.saveSettings();
+                          }),
+                          _themePillOption(cs, 'dark', 'Dark', s.themeMode, () {
+                            s.themeMode = 'dark';
+                            widget.store.saveSettings();
+                          }),
+                        ],
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
 
             _sectionHeader(cs, 'TRANSFERS & STORAGE'),
             _card(cs, [

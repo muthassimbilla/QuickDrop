@@ -81,6 +81,8 @@ func SendMediaKey(action string) error {
 
 func RunNativeWindowFromArgs(args []string) {}
 
+func ShowStartupSplash(port int) {}
+
 func PrewarmHubWindow(port int) {}
 
 func CloseWarmHubWindow() {}
