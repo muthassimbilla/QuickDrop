@@ -124,12 +124,14 @@ class NativeBridge {
     String filePath, {
     bool isVideo = false,
     int mediaId = 0,
+    bool hd = false,
   }) async {
     try {
       return await _ch.invokeMethod<Uint8List>('getMicroThumbnail', {
         'path': filePath,
         'isVideo': isVideo,
         'mediaId': mediaId,
+        'hd': hd,
       });
     } catch (_) {
       return null;

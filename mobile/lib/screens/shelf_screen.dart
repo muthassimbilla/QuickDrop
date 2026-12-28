@@ -20,6 +20,184 @@ class _ScannedEntry {
   const _ScannedEntry(this.path, this.size, this.isDir, this.modifiedMs, {this.mediaId = 0});
 }
 
+class _ThumbReq {
+  final String path;
+  final bool isVideo;
+  final int mediaId;
+  final void Function(Uint8List?) onDone;
+  bool cancelled = false;
+  _ThumbReq(this.path, this.isVideo, this.mediaId, this.onDone);
+}
+
+/// Strict 2-in-flight LIFO thumbnail loader with 56-entry LRU cache & off-screen cancellation.
+/// Prevents MethodChannel floods, UI rebuild storms, and Android OOM crashes while scrolling fast.
+class _ThumbQueue {
+  final Map<String, Uint8List?> cache = {};
+  final List<_ThumbReq> _pending = [];
+  int _inFlight = 0;
+  static const int _maxConcurrent = 2;
+  static const int _maxCache = 56;
+
+  void put(String path, Uint8List? bytes) {
+    if (cache.length >= _maxCache && !cache.containsKey(path)) {
+      cache.remove(cache.keys.first);
+    }
+    cache[path] = bytes;
+  }
+
+  _ThumbReq enqueue(String path, {required bool isVideo, required int mediaId, required void Function(Uint8List?) onDone}) {
+    final req = _ThumbReq(path, isVideo, mediaId, onDone);
+    _pending.add(req);
+    _pump();
+    return req;
+  }
+
+  void cancel(_ThumbReq? req) {
+    if (req == null) return;
+    req.cancelled = true;
+    _pending.remove(req);
+  }
+
+  void clearPending() {
+    for (final r in _pending) {
+      r.cancelled = true;
+    }
+    _pending.clear();
+  }
+
+  void _pump() {
+    while (_inFlight < _maxConcurrent && _pending.isNotEmpty) {
+      final req = _pending.removeLast(); // LIFO: prioritize currently visible tiles!
+      if (req.cancelled) continue;
+      if (cache.containsKey(req.path)) {
+        req.onDone(cache[req.path]);
+        continue;
+      }
+      _inFlight++;
+      NativeBridge.getMicroThumbnail(req.path, isVideo: req.isVideo, mediaId: req.mediaId).then((bytes) {
+        _inFlight--;
+        put(req.path, bytes);
+        if (!req.cancelled) {
+          req.onDone(bytes);
+        }
+        _pump();
+      }).catchError((_) {
+        _inFlight--;
+        put(req.path, null);
+        if (!req.cancelled) {
+          req.onDone(null);
+        }
+        _pump();
+      });
+    }
+  }
+}
+
+class _AsyncThumbTile extends StatefulWidget {
+  final String path;
+  final int mediaId;
+  final bool isVideo;
+  final _ThumbQueue queue;
+  final Widget placeholder;
+
+  const _AsyncThumbTile({
+    super.key,
+    required this.path,
+    required this.mediaId,
+    required this.isVideo,
+    required this.queue,
+    required this.placeholder,
+  });
+
+  @override
+  State<_AsyncThumbTile> createState() => _AsyncThumbTileState();
+}
+
+class _AsyncThumbTileState extends State<_AsyncThumbTile> {
+  Uint8List? _bytes;
+  bool _loaded = false;
+  Timer? _debounce;
+  _ThumbReq? _req;
+
+  @override
+  void initState() {
+    super.initState();
+    _kickoff();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AsyncThumbTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) {
+      _cancelPending();
+      _bytes = null;
+      _loaded = false;
+      _kickoff();
+    }
+  }
+
+  void _cancelPending() {
+    _debounce?.cancel();
+    _debounce = null;
+    widget.queue.cancel(_req);
+    _req = null;
+  }
+
+  void _kickoff() {
+    if (widget.queue.cache.containsKey(widget.path)) {
+      _bytes = widget.queue.cache[widget.path];
+      _loaded = true;
+      return;
+    }
+    // 55ms visibility debounce: fast fling-scrolling skips off-screen tiles completely (0 wasted calls!)
+    _debounce = Timer(const Duration(milliseconds: 55), () {
+      if (!mounted) return;
+      _req = widget.queue.enqueue(
+        widget.path,
+        isVideo: widget.isVideo,
+        mediaId: widget.mediaId,
+        onDone: (b) {
+          _req = null;
+          if (!mounted) return;
+          setState(() {
+            _bytes = b;
+            _loaded = true;
+          });
+        },
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _cancelPending();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_bytes != null && _bytes!.isNotEmpty) {
+      return Image.memory(
+        _bytes!,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
+      );
+    }
+    if (_loaded && !widget.isVideo) {
+      return Image.file(
+        File(widget.path),
+        fit: BoxFit.cover,
+        cacheWidth: 320,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
+        errorBuilder: (_, __, ___) => widget.placeholder,
+      );
+    }
+    return widget.placeholder;
+  }
+}
+
 List<_ScannedEntry> _scanMediaIsolate(Map<String, dynamic> args) {
   final exts = (args['exts'] as List).cast<String>().toSet();
   final roots = (args['roots'] as List).cast<String>();
@@ -104,8 +282,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
   String _currentDir = _rootStorage;
   List<_ScannedEntry> _dirEntries = [];
 
-  final Map<String, Uint8List?> _videoThumbCache = {};
-  final Set<String> _thumbLoading = {};
+  final _ThumbQueue _thumbQueue = _ThumbQueue();
 
   String _selectedTargetId = '';
   bool _isDragging = false;
@@ -127,6 +304,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
   @override
   void dispose() {
     _statusTimer?.cancel();
+    _thumbQueue.clearPending();
     super.dispose();
   }
 
@@ -273,20 +451,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
     return 0;
   }
 
-  void _ensureThumb(String path, {required bool isVideo, int mediaId = 0}) {
-    if (_videoThumbCache.containsKey(path) || _thumbLoading.contains(path)) return;
-    _thumbLoading.add(path);
-    NativeBridge.getMicroThumbnail(path, isVideo: isVideo, mediaId: mediaId).then((bytes) {
-      _thumbLoading.remove(path);
-      if (_videoThumbCache.length >= 120) {
-        _videoThumbCache.remove(_videoThumbCache.keys.first);
-      }
-      _videoThumbCache[path] = bytes;
-      if (mounted && ((isVideo && _category == 1) || (!isVideo && _category == 0))) {
-        setState(() {});
-      }
-    });
-  }
+  // Thumbnails are now loaded per-tile via _AsyncThumbTile + _ThumbQueue (zero parent setState!)
 
   Future<void> _notifyEdgeHover(String state, List<FileSystemEntity>? entities) async {
     final targets = _activeTargets;
@@ -315,7 +480,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
         final ext = p.extension(first.path).toLowerCase();
         isImage = _imgExts.contains(ext);
         isVideo = _vidExts.contains(ext);
-        final cached = _videoThumbCache[first.path];
+        final cached = _thumbQueue.cache[first.path];
         if (cached != null && cached.isNotEmpty) {
           thumbB64 = base64Encode(cached);
         }
@@ -323,7 +488,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
     }
 
     final displayName = count > 1 ? '$fileName (+${count - 1})' : fileName;
-    // 1. Fire IMMEDIATELY (0ms) so PC center preview pops up the instant the finger touches the phone edge!
+    // 1. Fire IMMEDIATELY (0ms) with cached 384px thumb so PC center preview pops up instantly!
     for (final dev in targets) {
       unawaited(widget.transferService.sendEdgeHover(
         dev,
@@ -335,14 +500,13 @@ class _ShelfScreenState extends State<ShelfScreen> {
       ));
     }
 
-    // 2. If thumbnail was not cached yet, fetch via fast MediaStore (~10ms) and immediately upgrade the live PC preview!
-    if (thumbB64.isEmpty && firstPath != null && (state == 'hover' || state == 'dropping') && (isImage || isVideo)) {
+    // 2. Upgrade live PC preview to crisp 720px HD thumbnail!
+    if (firstPath != null && (state == 'hover' || state == 'dropping') && (isImage || isVideo)) {
       final mid = _mediaIdForPath(firstPath);
-      final thumb = await NativeBridge.getMicroThumbnail(firstPath, isVideo: isVideo, mediaId: mid);
+      final hdThumb = await NativeBridge.getMicroThumbnail(firstPath, isVideo: isVideo, mediaId: mid, hd: true);
       if (state == 'hover' && seq != _hoverSeq) return;
-      if (thumb != null && thumb.isNotEmpty) {
-        _videoThumbCache[firstPath] = thumb;
-        final b64 = base64Encode(thumb);
+      if (hdThumb != null && hdThumb.isNotEmpty) {
+        final b64 = base64Encode(hdThumb);
         for (final dev in targets) {
           unawaited(widget.transferService.sendEdgeHover(
             dev,
@@ -580,7 +744,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
     final isImg = entity is File && _imgExts.contains(ext);
     final isVid = entity is File && _vidExts.contains(ext);
     final isDir = entity is Directory;
-    final vidThumb = isVid ? _videoThumbCache[entity.path] : null;
+    final vidThumb = isVid ? _thumbQueue.cache[entity.path] : null;
     final primaryColor = Theme.of(context).colorScheme.primary;
 
     return Material(
@@ -704,7 +868,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
     }
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(14, 4, 14, 108),
-      cacheExtent: 360,
+      cacheExtent: 120,
       addAutomaticKeepAlives: false,
       addRepaintBoundaries: true,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -744,28 +908,16 @@ class _ShelfScreenState extends State<ShelfScreen> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  Builder(
-                    builder: (_) {
-                      _ensureThumb(item.path, isVideo: false, mediaId: item.mediaId);
-                      final cached = _videoThumbCache[item.path];
-                      if (cached != null && cached.isNotEmpty) {
-                        return Image.memory(cached, fit: BoxFit.cover, gaplessPlayback: true);
-                      }
-                      if (item.mediaId > 0 && !_videoThumbCache.containsKey(item.path)) {
-                        return Container(color: cs.surfaceContainerHigh);
-                      }
-                      return Image.file(
-                        file,
-                        fit: BoxFit.cover,
-                        cacheWidth: 160,
-                        gaplessPlayback: true,
-                        filterQuality: FilterQuality.low,
-                        errorBuilder: (_, __, ___) => Container(
-                          color: cs.surfaceContainerHigh,
-                          child: Icon(Icons.broken_image_rounded, color: cs.onSurfaceVariant),
-                        ),
-                      );
-                    },
+                  _AsyncThumbTile(
+                    key: ValueKey('p_${item.path}'),
+                    path: item.path,
+                    mediaId: item.mediaId,
+                    isVideo: false,
+                    queue: _thumbQueue,
+                    placeholder: Container(
+                      color: cs.surfaceContainerHigh,
+                      child: Icon(Icons.photo_rounded, color: cs.onSurfaceVariant.withValues(alpha: 0.35), size: 22),
+                    ),
                   ),
                   if (_multiSelect)
                     Positioned(
@@ -798,7 +950,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
     }
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(14, 4, 14, 108),
-      cacheExtent: 360,
+      cacheExtent: 120,
       addAutomaticKeepAlives: false,
       addRepaintBoundaries: true,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -812,8 +964,6 @@ class _ShelfScreenState extends State<ShelfScreen> {
         final item = _videos[idx];
         final file = File(item.path);
         final selected = _selectedPaths.contains(item.path);
-        _ensureThumb(item.path, isVideo: true, mediaId: item.mediaId);
-        final thumb = _videoThumbCache[item.path];
 
         final card = RepaintBoundary(
           child: GestureDetector(
@@ -843,13 +993,17 @@ class _ShelfScreenState extends State<ShelfScreen> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (thumb != null)
-                    Image.memory(thumb, fit: BoxFit.cover, gaplessPlayback: true)
-                  else
-                    Container(
+                  _AsyncThumbTile(
+                    key: ValueKey('v_${item.path}'),
+                    path: item.path,
+                    mediaId: item.mediaId,
+                    isVideo: true,
+                    queue: _thumbQueue,
+                    placeholder: Container(
                       color: cs.surfaceContainerHigh,
-                      child: Icon(Icons.movie_rounded, color: cs.onSurfaceVariant.withValues(alpha: 0.5), size: 34),
+                      child: Icon(Icons.movie_rounded, color: cs.onSurfaceVariant.withValues(alpha: 0.5), size: 32),
                     ),
+                  ),
                   Container(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(

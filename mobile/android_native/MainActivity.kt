@@ -30,7 +30,7 @@ class MainActivity : FlutterActivity() {
     private val channelName = "com.quickdrop.lan/native"
     private var methodChannel: MethodChannel? = null
     private var pendingShare: Map<String, Any>? = null
-    private val thumbExecutor = Executors.newFixedThreadPool(4)
+    private val thumbExecutor = Executors.newFixedThreadPool(2)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -90,8 +90,9 @@ class MainActivity : FlutterActivity() {
                     val path = call.argument<String>("path") ?: ""
                     val isVideo = call.argument<Boolean>("isVideo") ?: false
                     val mediaId = (call.argument<Number>("mediaId")?.toLong()) ?: 0L
+                    val hd = call.argument<Boolean>("hd") ?: false
                     thumbExecutor.execute {
-                        val bytes = generateMicroThumbnail(path, isVideo, mediaId)
+                        val bytes = generateMicroThumbnail(path, isVideo, mediaId, hd)
                         runOnUiThread { result.success(bytes) }
                     }
                 }
@@ -299,10 +300,12 @@ class MainActivity : FlutterActivity() {
         return out
     }
 
-    private fun generateMicroThumbnail(path: String, isVideo: Boolean, mediaId: Long = 0L): ByteArray? {
+    private fun generateMicroThumbnail(path: String, isVideo: Boolean, mediaId: Long = 0L, hd: Boolean = false): ByteArray? {
         return try {
+            val targetPx = if (hd) 720 else 384
+            val jpegQuality = if (hd) 88 else 84
             var bmp: Bitmap? = null
-            // 1. Fastest path (Android 10+): hardware-cached MediaStore thumbnail (~5ms for photos AND videos!)
+            // 1. Fastest path (Android 10+): hardware-cached MediaStore thumbnail (crisp 384px grid / 720px HD preview)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaId > 0L) {
                 try {
                     val baseUri = if (isVideo) {
@@ -311,8 +314,8 @@ class MainActivity : FlutterActivity() {
                         MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                     }
                     val itemUri = ContentUris.withAppendedId(baseUri, mediaId)
-                    bmp = contentResolver.loadThumbnail(itemUri, Size(220, 220), null)
-                } catch (_: Exception) {
+                    bmp = contentResolver.loadThumbnail(itemUri, Size(targetPx, targetPx), null)
+                } catch (_: Throwable) {
                     bmp = null
                 }
             }
@@ -323,28 +326,28 @@ class MainActivity : FlutterActivity() {
                 if (isVideo) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         try {
-                            bmp = ThumbnailUtils.createVideoThumbnail(f, Size(220, 220), null)
-                        } catch (_: Exception) {}
+                            bmp = ThumbnailUtils.createVideoThumbnail(f, Size(targetPx, targetPx), null)
+                        } catch (_: Throwable) {}
                     } else {
                         @Suppress("DEPRECATION")
                         try {
                             bmp = ThumbnailUtils.createVideoThumbnail(path, MediaStore.Video.Thumbnails.MINI_KIND)
-                        } catch (_: Exception) {}
+                        } catch (_: Throwable) {}
                     }
                     if (bmp == null) {
                         val retriever = MediaMetadataRetriever()
                         try {
                             retriever.setDataSource(path)
                             bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                retriever.getScaledFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
-                                    ?: retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
+                                retriever.getScaledFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, targetPx, targetPx)
+                                    ?: retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, targetPx, targetPx)
                             } else {
                                 retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                                     ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                             }
-                        } catch (_: Exception) {
+                        } catch (_: Throwable) {
                         } finally {
-                            try { retriever.release() } catch (_: Exception) {}
+                            try { retriever.release() } catch (_: Throwable) {}
                         }
                     }
                 } else {
@@ -352,29 +355,31 @@ class MainActivity : FlutterActivity() {
                     BitmapFactory.decodeFile(path, opts)
                     var sample = 1
                     val maxDim = maxOf(opts.outWidth, opts.outHeight)
-                    while (maxDim / sample > 260) {
+                    while (maxDim / (sample * 2) >= targetPx) {
                         sample *= 2
                     }
-                    val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val decOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
                     bmp = BitmapFactory.decodeFile(path, decOpts)
                 }
             }
             if (bmp == null) return null
-            val maxSide = 240
             val w = bmp.width
             val h = bmp.height
-            val scaled = if (w > maxSide || h > maxSide) {
-                val ratio = minOf(maxSide.toFloat() / w, maxSide.toFloat() / h)
+            val scaled = if (w > targetPx || h > targetPx) {
+                val ratio = minOf(targetPx.toFloat() / w, targetPx.toFloat() / h)
                 Bitmap.createScaledBitmap(bmp, maxOf(1, (w * ratio).toInt()), maxOf(1, (h * ratio).toInt()), true)
             } else {
                 bmp
             }
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 74, out)
+            scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
             if (scaled !== bmp) scaled.recycle()
             bmp.recycle()
             out.toByteArray()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
