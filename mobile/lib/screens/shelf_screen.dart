@@ -1,12 +1,79 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import '../models/models.dart';
 import '../services/device_store.dart';
+import '../services/native_bridge.dart';
 import '../services/transfer_service.dart';
 import '../widgets/app_dialog.dart';
+
+class _ScannedEntry {
+  final String path;
+  final int size;
+  final bool isDir;
+  final int modifiedMs;
+  const _ScannedEntry(this.path, this.size, this.isDir, this.modifiedMs);
+}
+
+List<_ScannedEntry> _scanMediaIsolate(Map<String, dynamic> args) {
+  final exts = (args['exts'] as List).cast<String>().toSet();
+  final roots = (args['roots'] as List).cast<String>();
+  final seen = <String>{};
+  final found = <_ScannedEntry>[];
+  for (final root in roots) {
+    final dir = Directory(root);
+    try {
+      if (!dir.existsSync()) continue;
+      for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final base = p.basename(entity.path);
+        if (base.startsWith('.')) continue;
+        final ext = p.extension(base).toLowerCase();
+        if (!exts.contains(ext)) continue;
+        if (!seen.add(entity.path)) continue;
+        try {
+          final st = entity.statSync();
+          if (st.size <= 0) continue;
+          found.add(_ScannedEntry(entity.path, st.size, false, st.modified.millisecondsSinceEpoch));
+        } catch (_) {}
+        if (found.length >= 240) break;
+      }
+    } catch (_) {}
+    if (found.length >= 240) break;
+  }
+  found.sort((a, b) => b.modifiedMs.compareTo(a.modifiedMs));
+  return found.take(150).toList();
+}
+
+List<_ScannedEntry> _listDirIsolate(String dirPath) {
+  final entries = <_ScannedEntry>[];
+  try {
+    final dir = Directory(dirPath);
+    if (dir.existsSync()) {
+      for (final e in dir.listSync(recursive: false, followLinks: false)) {
+        final name = p.basename(e.path);
+        if (name.startsWith('.')) continue;
+        final isDir = e is Directory;
+        int sz = 0;
+        if (!isDir) {
+          try {
+            sz = e.statSync().size;
+          } catch (_) {}
+        }
+        entries.add(_ScannedEntry(e.path, sz, isDir, 0));
+      }
+      entries.sort((a, b) {
+        if (a.isDir != b.isDir) return a.isDir ? -1 : 1;
+        return p.basename(a.path).toLowerCase().compareTo(p.basename(b.path).toLowerCase());
+      });
+    }
+  } catch (_) {}
+  return entries;
+}
 
 class ShelfScreen extends StatefulWidget {
   final DeviceStore store;
@@ -31,21 +98,24 @@ class _ShelfScreenState extends State<ShelfScreen> {
 
   int _category = 0; // 0: Photos, 1: Videos, 2: Files
   bool _loading = true;
-  List<File> _photos = [];
-  List<File> _videos = [];
+  List<_ScannedEntry> _photos = [];
+  List<_ScannedEntry> _videos = [];
   String _currentDir = _rootStorage;
-  List<FileSystemEntity> _dirEntries = [];
-  final Map<String, int> _sizeCache = {};
+  List<_ScannedEntry> _dirEntries = [];
 
-  String _selectedTargetId = ''; // '' = auto first online, '__ALL__' = all online
+  final Map<String, Uint8List?> _videoThumbCache = {};
+  final Set<String> _thumbLoading = {};
+
+  String _selectedTargetId = '';
   bool _isDragging = false;
-  String? _hoveredEdge; // 'left' | 'right' | null
+  String? _hoveredEdge;
   bool _multiSelect = false;
   final Set<String> _selectedPaths = {};
 
   String? _statusPillText;
   bool _statusPillError = false;
   Timer? _statusTimer;
+  int _hoverSeq = 0;
 
   @override
   void initState() {
@@ -88,6 +158,13 @@ class _ShelfScreenState extends State<ShelfScreen> {
     return online.first;
   }
 
+  List<SavedDevice> get _activeTargets {
+    final online = _onlineDevices;
+    if (online.isEmpty) return const [];
+    if (_selectedTargetId == '__ALL__' && online.length > 1) return online;
+    return [_resolvedTarget ?? online.first];
+  }
+
   String get _targetLabel {
     final online = _onlineDevices;
     if (online.isEmpty) return 'No Device Online';
@@ -101,15 +178,18 @@ class _ShelfScreenState extends State<ShelfScreen> {
     if (!mounted) return;
     setState(() => _loading = true);
     if (_category == 0) {
-      final items = await _scanMedia(_imgExts, [
-        '$_rootStorage/DCIM/Camera',
-        '$_rootStorage/DCIM/Screenshots',
-        '$_rootStorage/Pictures',
-        '$_rootStorage/Download',
-        '$_rootStorage/WhatsApp/Media/WhatsApp Images',
-        '$_rootStorage/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images',
-        '$_rootStorage/DCIM',
-      ]);
+      final items = await compute(_scanMediaIsolate, {
+        'exts': _imgExts.toList(),
+        'roots': [
+          '$_rootStorage/DCIM/Camera',
+          '$_rootStorage/DCIM/Screenshots',
+          '$_rootStorage/Pictures',
+          '$_rootStorage/Download',
+          '$_rootStorage/WhatsApp/Media/WhatsApp Images',
+          '$_rootStorage/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images',
+          '$_rootStorage/DCIM',
+        ],
+      });
       if (mounted) {
         setState(() {
           _photos = items;
@@ -117,14 +197,17 @@ class _ShelfScreenState extends State<ShelfScreen> {
         });
       }
     } else if (_category == 1) {
-      final items = await _scanMedia(_vidExts, [
-        '$_rootStorage/DCIM/Camera',
-        '$_rootStorage/Movies',
-        '$_rootStorage/Download',
-        '$_rootStorage/WhatsApp/Media/WhatsApp Video',
-        '$_rootStorage/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video',
-        '$_rootStorage/DCIM',
-      ]);
+      final items = await compute(_scanMediaIsolate, {
+        'exts': _vidExts.toList(),
+        'roots': [
+          '$_rootStorage/DCIM/Camera',
+          '$_rootStorage/Movies',
+          '$_rootStorage/Download',
+          '$_rootStorage/WhatsApp/Media/WhatsApp Video',
+          '$_rootStorage/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video',
+          '$_rootStorage/DCIM',
+        ],
+      });
       if (mounted) {
         setState(() {
           _videos = items;
@@ -136,61 +219,10 @@ class _ShelfScreenState extends State<ShelfScreen> {
     }
   }
 
-  Future<List<File>> _scanMedia(Set<String> exts, List<String> roots) async {
-    final seen = <String>{};
-    final found = <(File, DateTime)>[];
-    for (final root in roots) {
-      final dir = Directory(root);
-      try {
-        if (!await dir.exists()) continue;
-        await for (final entity in dir.list(recursive: true, followLinks: false)) {
-          if (entity is! File) continue;
-          final base = p.basename(entity.path);
-          if (base.startsWith('.')) continue;
-          final ext = p.extension(base).toLowerCase();
-          if (!exts.contains(ext)) continue;
-          if (!seen.add(entity.path)) continue;
-          try {
-            final stat = await entity.stat();
-            if (stat.size <= 0) continue;
-            _sizeCache[entity.path] = stat.size;
-            found.add((entity, stat.modified));
-          } catch (_) {}
-          if (found.length >= 260) break;
-        }
-      } catch (_) {}
-      if (found.length >= 260) break;
-    }
-    found.sort((a, b) => b.$2.compareTo(a.$2));
-    return found.take(180).map((e) => e.$1).toList();
-  }
-
   Future<void> _loadDirectory(String dirPath) async {
     if (!mounted) return;
     setState(() => _loading = true);
-    final entries = <FileSystemEntity>[];
-    try {
-      final dir = Directory(dirPath);
-      if (await dir.exists()) {
-        await for (final e in dir.list(recursive: false, followLinks: false)) {
-          final name = p.basename(e.path);
-          if (name.startsWith('.')) continue;
-          if (e is File) {
-            try {
-              final st = await e.stat();
-              _sizeCache[e.path] = st.size;
-            } catch (_) {}
-          }
-          entries.add(e);
-        }
-        entries.sort((a, b) {
-          final aDir = a is Directory;
-          final bDir = b is Directory;
-          if (aDir != bDir) return aDir ? -1 : 1;
-          return p.basename(a.path).toLowerCase().compareTo(p.basename(b.path).toLowerCase());
-        });
-      }
-    } catch (_) {}
+    final entries = await compute(_listDirIsolate, dirPath);
     if (mounted) {
       setState(() {
         _currentDir = dirPath;
@@ -200,17 +232,76 @@ class _ShelfScreenState extends State<ShelfScreen> {
     }
   }
 
+  void _ensureVideoThumb(String path) {
+    if (_videoThumbCache.containsKey(path) || _thumbLoading.contains(path)) return;
+    _thumbLoading.add(path);
+    NativeBridge.getMicroThumbnail(path, isVideo: true).then((bytes) {
+      _thumbLoading.remove(path);
+      if (_videoThumbCache.length >= 60) {
+        _videoThumbCache.remove(_videoThumbCache.keys.first);
+      }
+      _videoThumbCache[path] = bytes;
+      if (mounted && _category == 1) {
+        setState(() {});
+      }
+    });
+  }
+
+  Future<void> _notifyEdgeHover(String state, List<FileSystemEntity>? entities) async {
+    final targets = _activeTargets;
+    if (targets.isEmpty) return;
+    final seq = ++_hoverSeq;
+
+    if (state == 'cancel') {
+      for (final dev in targets) {
+        unawaited(widget.transferService.sendEdgeHover(dev, state: 'cancel'));
+      }
+      return;
+    }
+
+    String fileName = '';
+    bool isImage = false;
+    bool isVideo = false;
+    String thumbB64 = '';
+    int count = entities?.length ?? 1;
+
+    if (entities != null && entities.isNotEmpty) {
+      final first = entities.first;
+      fileName = p.basename(first.path);
+      if (first is File) {
+        final ext = p.extension(first.path).toLowerCase();
+        isImage = _imgExts.contains(ext);
+        isVideo = _vidExts.contains(ext);
+        if ((state == 'hover' || state == 'dropping') && (isImage || isVideo)) {
+          Uint8List? thumb = isVideo ? _videoThumbCache[first.path] : null;
+          thumb ??= await NativeBridge.getMicroThumbnail(first.path, isVideo: isVideo);
+          if (state == 'hover' && seq != _hoverSeq) return; // superseded by cancel or drop
+          if (thumb != null && thumb.isNotEmpty) {
+            thumbB64 = base64Encode(thumb);
+          }
+        }
+      }
+    }
+
+    for (final dev in targets) {
+      unawaited(widget.transferService.sendEdgeHover(
+        dev,
+        state: state,
+        fileName: count > 1 ? '$fileName (+${count - 1})' : fileName,
+        isImage: isImage,
+        isVideo: isVideo,
+        thumbB64: thumbB64,
+      ));
+    }
+  }
+
   Future<void> _sendEntities(List<FileSystemEntity> entities) async {
-    final online = _onlineDevices;
-    if (online.isEmpty) {
+    final targets = _activeTargets;
+    if (targets.isEmpty) {
       HapticFeedback.vibrate();
       _showStatusPill('No device online. Connect PC or phone first.', error: true);
       return;
     }
-
-    final targets = (_selectedTargetId == '__ALL__' && online.length > 1)
-        ? online
-        : [_resolvedTarget ?? online.first];
 
     int totalFilesSent = 0;
     for (final dev in targets) {
@@ -306,6 +397,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
             : 'both';
     widget.store.settings.edgeShareSide = next;
     widget.store.saveSettings();
+    setState(() {});
   }
 
   String _edgeSideLabel(String side) {
@@ -354,16 +446,18 @@ class _ShelfScreenState extends State<ShelfScreen> {
       bottom: 130,
       width: _isDragging ? (hovered ? 56 : 34) : 10,
       child: DragTarget<List<FileSystemEntity>>(
-        onWillAcceptWithDetails: (_) {
+        onWillAcceptWithDetails: (details) {
           if (_hoveredEdge != edgeKey) {
             HapticFeedback.heavyImpact();
             setState(() => _hoveredEdge = edgeKey);
+            unawaited(_notifyEdgeHover('hover', details.data));
           }
           return true;
         },
         onLeave: (_) {
           if (_hoveredEdge == edgeKey) {
             setState(() => _hoveredEdge = null);
+            unawaited(_notifyEdgeHover('cancel', null));
           }
         },
         onAcceptWithDetails: (details) {
@@ -371,6 +465,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
             _isDragging = false;
             _hoveredEdge = null;
           });
+          unawaited(_notifyEdgeHover('dropping', details.data));
           _sendEntities(details.data);
         },
         builder: (context, candidateData, rejectedData) {
@@ -378,11 +473,11 @@ class _ShelfScreenState extends State<ShelfScreen> {
           return IgnorePointer(
             ignoring: !_isDragging,
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
+              duration: const Duration(milliseconds: 150),
               curve: Curves.easeOutCubic,
               alignment: isLeft ? Alignment.centerLeft : Alignment.centerRight,
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
+                duration: const Duration(milliseconds: 150),
                 curve: Curves.easeOutCubic,
                 width: !_isDragging ? 3 : (active ? 42 : 12),
                 height: !_isDragging ? 46 : (active ? 108 : 86),
@@ -419,27 +514,29 @@ class _ShelfScreenState extends State<ShelfScreen> {
   }
 
   Widget _buildDragFeedback(FileSystemEntity entity, int count) {
-    final isImg = entity is File && _imgExts.contains(p.extension(entity.path).toLowerCase());
+    final ext = p.extension(entity.path).toLowerCase();
+    final isImg = entity is File && _imgExts.contains(ext);
+    final isVid = entity is File && _vidExts.contains(ext);
     final isDir = entity is Directory;
+    final vidThumb = isVid ? _videoThumbCache[entity.path] : null;
+    final primaryColor = Theme.of(context).colorScheme.primary;
+
     return Material(
       color: Colors.transparent,
       child: Transform.scale(
-        scale: 1.06,
+        scale: 1.05,
         child: Container(
-          width: 108,
-          height: 108,
+          width: 104,
+          height: 104,
           decoration: BoxDecoration(
             color: const Color(0xFF1C1C1E),
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: Theme.of(context).colorScheme.primary,
-              width: 2.2,
-            ),
+            border: Border.all(color: primaryColor, width: 2.2),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.4),
-                blurRadius: 20,
-                offset: const Offset(0, 10),
+                color: Colors.black.withValues(alpha: 0.38),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
               ),
             ],
           ),
@@ -448,17 +545,19 @@ class _ShelfScreenState extends State<ShelfScreen> {
             fit: StackFit.expand,
             children: [
               if (isImg)
-                Image.file(entity, fit: BoxFit.cover, cacheWidth: 240)
+                Image.file(entity, fit: BoxFit.cover, cacheWidth: 160)
+              else if (vidThumb != null)
+                Image.memory(vidThumb, fit: BoxFit.cover)
               else
                 Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(
                       isDir ? Icons.folder_rounded : _iconForFile(entity.path),
-                      color: isDir ? const Color(0xFF0A84FF) : Colors.white,
-                      size: 36,
+                      color: isDir ? primaryColor : Colors.white,
+                      size: 34,
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 5),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 6),
                       child: Text(
@@ -470,6 +569,17 @@ class _ShelfScreenState extends State<ShelfScreen> {
                     ),
                   ],
                 ),
+              if (isVid)
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
+                  ),
+                ),
               if (count > 1)
                 Positioned(
                   top: 6,
@@ -477,7 +587,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0A84FF),
+                      color: primaryColor,
                       borderRadius: BorderRadius.circular(99),
                     ),
                     child: Text(
@@ -497,7 +607,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
     final payload = _dragPayloadFor(entity);
     return LongPressDraggable<List<FileSystemEntity>>(
       data: payload,
-      delay: const Duration(milliseconds: 160),
+      delay: const Duration(milliseconds: 170),
       hapticFeedbackOnStart: true,
       feedback: _buildDragFeedback(entity, payload.length),
       childWhenDragging: Opacity(opacity: 0.35, child: child),
@@ -514,6 +624,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
         }
       },
       onDraggableCanceled: (_, __) {
+        unawaited(_notifyEdgeHover('cancel', null));
         if (mounted) {
           setState(() {
             _isDragging = false;
@@ -531,6 +642,9 @@ class _ShelfScreenState extends State<ShelfScreen> {
     }
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(14, 4, 14, 108),
+      cacheExtent: 360,
+      addAutomaticKeepAlives: false,
+      addRepaintBoundaries: true,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
         crossAxisSpacing: 8,
@@ -538,81 +652,64 @@ class _ShelfScreenState extends State<ShelfScreen> {
       ),
       itemCount: _photos.length,
       itemBuilder: (context, idx) {
-        final file = _photos[idx];
-        final selected = _selectedPaths.contains(file.path);
-        final tile = GestureDetector(
-          onTap: () {
-            if (_multiSelect) {
-              setState(() {
-                if (selected) {
-                  _selectedPaths.remove(file.path);
-                } else {
-                  _selectedPaths.add(file.path);
-                }
-              });
-            } else {
-              _showQuickSendConfirm(file);
-            }
-          },
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.5),
-                width: selected ? 2.5 : 1,
+        final item = _photos[idx];
+        final file = File(item.path);
+        final selected = _selectedPaths.contains(item.path);
+        final tile = RepaintBoundary(
+          child: GestureDetector(
+            onTap: () {
+              if (_multiSelect) {
+                setState(() {
+                  if (selected) {
+                    _selectedPaths.remove(item.path);
+                  } else {
+                    _selectedPaths.add(item.path);
+                  }
+                });
+              } else {
+                _showQuickSendConfirm(file);
+              }
+            },
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.45),
+                  width: selected ? 2.4 : 1,
+                ),
               ),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Image.file(
-                  file,
-                  fit: BoxFit.cover,
-                  cacheWidth: 260,
-                  filterQuality: FilterQuality.low,
-                  errorBuilder: (_, __, ___) => Container(
-                    color: cs.surfaceContainerHigh,
-                    child: Icon(Icons.broken_image_rounded, color: cs.onSurfaceVariant),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Image.file(
+                    file,
+                    fit: BoxFit.cover,
+                    cacheWidth: 160,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.low,
+                    errorBuilder: (_, __, ___) => Container(
+                      color: cs.surfaceContainerHigh,
+                      child: Icon(Icons.broken_image_rounded, color: cs.onSurfaceVariant),
+                    ),
                   ),
-                ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(6, 12, 6, 4),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Colors.transparent, Colors.black.withValues(alpha: 0.62)],
+                  if (_multiSelect)
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Container(
+                        width: 22,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: selected ? cs.primary : Colors.black.withValues(alpha: 0.45),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 1.5),
+                        ),
+                        child: selected ? const Icon(Icons.check_rounded, size: 14, color: Colors.white) : null,
                       ),
                     ),
-                    child: Text(
-                      p.basename(file.path),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ),
-                if (_multiSelect)
-                  Positioned(
-                    top: 6,
-                    right: 6,
-                    child: Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: selected ? cs.primary : Colors.black.withValues(alpha: 0.45),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 1.5),
-                      ),
-                      child: selected ? const Icon(Icons.check_rounded, size: 14, color: Colors.white) : null,
-                    ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -627,76 +724,105 @@ class _ShelfScreenState extends State<ShelfScreen> {
     }
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(14, 4, 14, 108),
+      cacheExtent: 360,
+      addAutomaticKeepAlives: false,
+      addRepaintBoundaries: true,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 2,
         crossAxisSpacing: 10,
         mainAxisSpacing: 10,
-        childAspectRatio: 1.28,
+        childAspectRatio: 1.25,
       ),
       itemCount: _videos.length,
       itemBuilder: (context, idx) {
-        final file = _videos[idx];
-        final selected = _selectedPaths.contains(file.path);
-        final bytes = _sizeCache[file.path] ?? 0;
-        final card = GestureDetector(
-          onTap: () {
-            if (_multiSelect) {
-              setState(() {
-                if (selected) {
-                  _selectedPaths.remove(file.path);
-                } else {
-                  _selectedPaths.add(file.path);
-                }
-              });
-            } else {
-              _showQuickSendConfirm(file);
-            }
-          },
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: cs.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.7),
-                width: selected ? 2.2 : 1,
+        final item = _videos[idx];
+        final file = File(item.path);
+        final selected = _selectedPaths.contains(item.path);
+        _ensureVideoThumb(item.path);
+        final thumb = _videoThumbCache[item.path];
+
+        final card = RepaintBoundary(
+          child: GestureDetector(
+            onTap: () {
+              if (_multiSelect) {
+                setState(() {
+                  if (selected) {
+                    _selectedPaths.remove(item.path);
+                  } else {
+                    _selectedPaths.add(item.path);
+                  }
+                });
+              } else {
+                _showQuickSendConfirm(file);
+              }
+            },
+            child: Container(
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.65),
+                  width: selected ? 2.2 : 1,
+                ),
               ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (thumb != null)
+                    Image.memory(thumb, fit: BoxFit.cover, gaplessPlayback: true)
+                  else
                     Container(
-                      padding: const EdgeInsets.all(9),
-                      decoration: BoxDecoration(
-                        color: cs.primary.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(Icons.play_arrow_rounded, color: cs.primary, size: 22),
+                      color: cs.surfaceContainerHigh,
+                      child: Icon(Icons.movie_rounded, color: cs.onSurfaceVariant.withValues(alpha: 0.5), size: 34),
                     ),
-                    const Spacer(),
-                    Container(
+                  Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Colors.black.withValues(alpha: 0.15), Colors.black.withValues(alpha: 0.72)],
+                      ),
+                    ),
+                  ),
+                  Center(
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.48),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
+                    ),
+                  ),
+                  Positioned(
+                    top: 7,
+                    right: 7,
+                    child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                       decoration: BoxDecoration(
-                        color: cs.surfaceContainerHigh,
+                        color: Colors.black.withValues(alpha: 0.6),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        _fmtSize(bytes),
-                        style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant),
+                        _fmtSize(item.size),
+                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
                       ),
                     ),
-                  ],
-                ),
-                const Spacer(),
-                Text(
-                  p.basename(file.path),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                ),
-              ],
+                  ),
+                  Positioned(
+                    left: 8,
+                    right: 8,
+                    bottom: 7,
+                    child: Text(
+                      p.basename(item.path),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Colors.white),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -769,89 +895,89 @@ class _ShelfScreenState extends State<ShelfScreen> {
               ? _emptyState(cs, Icons.folder_open_rounded, 'Empty Folder', 'Hold & drag any file or folder to the screen edge to share.')
               : ListView.separated(
                   padding: const EdgeInsets.fromLTRB(14, 2, 14, 108),
+                  cacheExtent: 320,
+                  addAutomaticKeepAlives: false,
                   itemCount: _dirEntries.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 6),
                   itemBuilder: (context, idx) {
-                    final entity = _dirEntries[idx];
-                    final isDir = entity is Directory;
-                    final name = p.basename(entity.path);
-                    final selected = _selectedPaths.contains(entity.path);
-                    String sub = isDir ? 'Folder • Hold & drag to edge to send' : 'File • Hold & drag to edge';
-                    if (!isDir && entity is File) {
-                      final cached = _sizeCache[entity.path];
-                      if (cached != null) {
-                        sub = '${_fmtSize(cached)} • Hold & drag to edge';
-                      }
-                    }
+                    final item = _dirEntries[idx];
+                    final FileSystemEntity entity = item.isDir ? Directory(item.path) : File(item.path);
+                    final name = p.basename(item.path);
+                    final selected = _selectedPaths.contains(item.path);
+                    final sub = item.isDir
+                        ? 'Folder • Hold & drag to edge to send'
+                        : '${_fmtSize(item.size)} • Hold & drag to edge';
 
-                    final row = GestureDetector(
-                      onTap: () {
-                        if (_multiSelect) {
-                          setState(() {
-                            if (selected) {
-                              _selectedPaths.remove(entity.path);
-                            } else {
-                              _selectedPaths.add(entity.path);
-                            }
-                          });
-                        } else if (isDir) {
-                          _loadDirectory(entity.path);
-                        } else {
-                          _showQuickSendConfirm(entity);
-                        }
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: cs.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.65),
-                            width: selected ? 2 : 1,
+                    final row = RepaintBoundary(
+                      child: GestureDetector(
+                        onTap: () {
+                          if (_multiSelect) {
+                            setState(() {
+                              if (selected) {
+                                _selectedPaths.remove(item.path);
+                              } else {
+                                _selectedPaths.add(item.path);
+                              }
+                            });
+                          } else if (item.isDir) {
+                            _loadDirectory(item.path);
+                          } else {
+                            _showQuickSendConfirm(entity);
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: cs.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.65),
+                              width: selected ? 2 : 1,
+                            ),
                           ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: (isDir ? cs.primary : cs.secondary).withValues(alpha: 0.13),
-                                borderRadius: BorderRadius.circular(11),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: (item.isDir ? cs.primary : cs.secondary).withValues(alpha: 0.13),
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                                child: Icon(
+                                  item.isDir ? Icons.folder_rounded : _iconForFile(item.path),
+                                  color: item.isDir ? cs.primary : cs.onSurfaceVariant,
+                                  size: 22,
+                                ),
                               ),
-                              child: Icon(
-                                isDir ? Icons.folder_rounded : _iconForFile(entity.path),
-                                color: isDir ? cs.primary : cs.onSurfaceVariant,
-                                size: 22,
+                              const SizedBox(width: 11),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      sub,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 11),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    sub,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-                                  ),
-                                ],
+                              Icon(
+                                item.isDir ? Icons.chevron_right_rounded : Icons.drag_indicator_rounded,
+                                color: cs.onSurfaceVariant,
+                                size: 20,
                               ),
-                            ),
-                            Icon(
-                              isDir ? Icons.chevron_right_rounded : Icons.drag_indicator_rounded,
-                              color: cs.onSurfaceVariant,
-                              size: 20,
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     );
@@ -986,18 +1112,18 @@ class _ShelfScreenState extends State<ShelfScreen> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: widget.store,
-      builder: (context, _) {
-        final online = _onlineDevices;
-        final edgeSide = widget.store.settings.edgeShareSide;
 
-        return Stack(
+    return Stack(
+      children: [
+        Column(
           children: [
-            Column(
-              children: [
-                // Top Connected Target + Edge Portal Selector Bar
-                Padding(
+            // Scoped AnimatedBuilder ONLY around the tiny top target bar (never rebuilds the photo GridView!)
+            AnimatedBuilder(
+              animation: widget.store,
+              builder: (context, _) {
+                final online = _onlineDevices;
+                final edgeSide = widget.store.settings.edgeShareSide;
+                return Padding(
                   padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -1087,96 +1213,96 @@ class _ShelfScreenState extends State<ShelfScreen> {
                       ],
                     ),
                   ),
-                ),
-
-                // Category Segmented Bar (Photos | Videos | Files)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-                  child: Container(
-                    padding: const EdgeInsets.all(3),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        _catPill(cs, 0, 'Photos', Icons.photo_rounded),
-                        _catPill(cs, 1, 'Videos', Icons.videocam_rounded),
-                        _catPill(cs, 2, 'Files', Icons.folder_rounded),
-                      ],
-                    ),
-                  ),
-                ),
-
-                // Content Grid / File Manager
-                Expanded(
-                  child: _loading
-                      ? const Center(child: CircularProgressIndicator(strokeWidth: 2.6))
-                      : _category == 0
-                          ? _buildPhotosGrid(cs)
-                          : _category == 1
-                              ? _buildVideosGrid(cs)
-                              : _buildFilesManager(cs),
-                ),
-              ],
+                );
+              },
             ),
 
-            // Left & Right Magnetic Edge Drop Portals
-            _buildEdgePortal(cs, isLeft: true),
-            _buildEdgePortal(cs, isLeft: false),
+            // Category Segmented Bar (Photos | Videos | Files)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    _catPill(cs, 0, 'Photos', Icons.photo_rounded),
+                    _catPill(cs, 1, 'Videos', Icons.videocam_rounded),
+                    _catPill(cs, 2, 'Files', Icons.folder_rounded),
+                  ],
+                ),
+              ),
+            ),
 
-            // Floating Status Pill (like "Sent to PC" in screenshot — zero SnackBars!)
-            if (_statusPillText != null)
-              Positioned(
-                left: 24,
-                right: 24,
-                bottom: 92,
-                child: Center(
-                  child: GestureDetector(
-                    onTap: widget.onOpenTransfers,
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 220),
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: _statusPillError ? const Color(0xFFFF3B30) : const Color(0xFF1C1C1E),
-                        borderRadius: BorderRadius.circular(99),
-                        border: Border.all(
-                          color: _statusPillError ? Colors.redAccent : const Color(0xFF30D158).withValues(alpha: 0.7),
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.32),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _statusPillError ? Icons.error_outline_rounded : Icons.check_circle_rounded,
-                            color: _statusPillError ? Colors.white : const Color(0xFF30D158),
-                            size: 16,
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              _statusPillText!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                        ],
-                      ),
+            // Smooth 60fps Content Grid / File Manager
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator(strokeWidth: 2.6))
+                  : _category == 0
+                      ? _buildPhotosGrid(cs)
+                      : _category == 1
+                          ? _buildVideosGrid(cs)
+                          : _buildFilesManager(cs),
+            ),
+          ],
+        ),
+
+        // Left & Right Magnetic Edge Drop Portals
+        _buildEdgePortal(cs, isLeft: true),
+        _buildEdgePortal(cs, isLeft: false),
+
+        // Floating Status Pill (zero toast/snackbar)
+        if (_statusPillText != null)
+          Positioned(
+            left: 24,
+            right: 24,
+            bottom: 92,
+            child: Center(
+              child: GestureDetector(
+                onTap: widget.onOpenTransfers,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: _statusPillError ? const Color(0xFFFF3B30) : const Color(0xFF1C1C1E),
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(
+                      color: _statusPillError ? Colors.redAccent : const Color(0xFF30D158).withValues(alpha: 0.7),
                     ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.32),
+                        blurRadius: 16,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _statusPillError ? Icons.error_outline_rounded : Icons.check_circle_rounded,
+                        color: _statusPillError ? Colors.white : const Color(0xFF30D158),
+                        size: 16,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          _statusPillText!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-          ],
-        );
-      },
+            ),
+          ),
+      ],
     );
   }
 }

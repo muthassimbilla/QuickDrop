@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,11 +20,13 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.quickdrop.lan/native"
     private var methodChannel: MethodChannel? = null
     private var pendingShare: Map<String, Any>? = null
+    private val thumbExecutor = Executors.newFixedThreadPool(2)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -70,6 +73,14 @@ class MainActivity : FlutterActivity() {
                         QuickDropBackgroundService.stop(applicationContext)
                         result.success(true)
                     } catch (_: Exception) { result.success(false) }
+                }
+                "getMicroThumbnail" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    val isVideo = call.argument<Boolean>("isVideo") ?: false
+                    thumbExecutor.execute {
+                        val bytes = generateMicroThumbnail(path, isVideo)
+                        runOnUiThread { result.success(bytes) }
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -232,6 +243,54 @@ class MainActivity : FlutterActivity() {
             startActivity(i)
             true
         } catch (_: Exception) { false }
+    }
+
+    private fun generateMicroThumbnail(path: String, isVideo: Boolean): ByteArray? {
+        return try {
+            val f = File(path)
+            if (!f.exists() || !f.isFile) return null
+            var bmp: Bitmap? = null
+            if (isVideo) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(path)
+                    bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 260, 260)
+                    } else {
+                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                } finally {
+                    try { retriever.release() } catch (_: Exception) {}
+                }
+            } else {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, opts)
+                var sample = 1
+                val maxDim = maxOf(opts.outWidth, opts.outHeight)
+                while (maxDim / sample > 280) {
+                    sample *= 2
+                }
+                val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                bmp = BitmapFactory.decodeFile(path, decOpts)
+            }
+            if (bmp == null) return null
+            val maxSide = 240
+            val w = bmp.width
+            val h = bmp.height
+            val scaled = if (w > maxSide || h > maxSide) {
+                val ratio = minOf(maxSide.toFloat() / w, maxSide.toFloat() / h)
+                Bitmap.createScaledBitmap(bmp, maxOf(1, (w * ratio).toInt()), maxOf(1, (h * ratio).toInt()), true)
+            } else {
+                bmp
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 74, out)
+            if (scaled !== bmp) scaled.recycle()
+            bmp.recycle()
+            out.toByteArray()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun getNativeDeviceInfo(): Map<String, String> {

@@ -307,7 +307,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    const appVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.6.3');
+    const appVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.6.6');
     return AnimatedBuilder(
       animation: widget.store,
       builder: (context, _) {

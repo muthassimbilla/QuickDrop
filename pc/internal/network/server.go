@@ -75,8 +75,20 @@ type Server struct {
 	approvals      map[string]*PendingApproval
 	batchDecisions map[string]*batchApprovalState
 
-	lastRecvMu sync.RWMutex
-	lastRecv   *LastReceivedItem
+	lastRecvMu  sync.RWMutex
+	lastRecv    *LastReceivedItem
+	edgeHoverMu sync.RWMutex
+	edgeHover   *EdgeHoverState
+}
+
+type EdgeHoverState struct {
+	State      string `json:"state"` // "hover", "dropping", "cancel"
+	FileName   string `json:"file_name"`
+	DeviceName string `json:"device_name"`
+	IsImage    bool   `json:"is_image"`
+	IsVideo    bool   `json:"is_video"`
+	ThumbB64   string `json:"thumb_b64"`
+	UpdatedAt  int64  `json:"updated_at"`
 }
 
 type LastReceivedItem struct {
@@ -86,6 +98,8 @@ type LastReceivedItem struct {
 	DeviceName string `json:"device_name"`
 	Size       int64  `json:"size"`
 	IsImage    bool   `json:"is_image"`
+	IsVideo    bool   `json:"is_video"`
+	ThumbB64   string `json:"thumb_b64,omitempty"`
 	Timestamp  string `json:"timestamp"`
 }
 
@@ -159,6 +173,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/open-link", s.handleOpenLink)
 	mux.HandleFunc("/api/remote", s.handleRemoteControl)
 	mux.HandleFunc("/api/screenshot", s.handleRemoteScreenshot)
+	mux.HandleFunc("/api/edge-hover", s.handleEdgeHover)
 
 	// Crash-Proof Resumable Upload API
 	mux.HandleFunc("/api/upload/init", s.handleUploadInit)
@@ -183,7 +198,9 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/local/edge", s.handleLocalEdgePage)
 	mux.HandleFunc("/local/preview", s.handleLocalPreviewPage)
 	mux.HandleFunc("/local/api/last-received", s.handleLocalLastReceived)
+	mux.HandleFunc("/local/api/edge-hover", s.handleLocalEdgeHover)
 	mux.HandleFunc("/local/api/preview-thumb", s.handleLocalPreviewThumb)
+	mux.HandleFunc("/local/api/preview-media", s.handleLocalPreviewMedia)
 	mux.HandleFunc("/local/api/copy-image", s.handleLocalCopyImage)
 	mux.HandleFunc("/local/api/open-edge", s.handleLocalOpenEdge)
 	mux.HandleFunc("/local/api/device/permissions", s.handleLocalDevicePermissions)
@@ -685,6 +702,16 @@ func (s *Server) handleUploadFinish(w http.ResponseWriter, r *http.Request) {
 
 	ext := strings.ToLower(filepath.Ext(st.FileName))
 	isImg := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".gif" || ext == ".bmp"
+	isVid := ext == ".mp4" || ext == ".mkv" || ext == ".mov" || ext == ".webm" || ext == ".3gp" || ext == ".avi" || ext == ".m4v"
+	hoverThumb := ""
+	s.edgeHoverMu.Lock()
+	if s.edgeHover != nil {
+		if s.edgeHover.ThumbB64 != "" {
+			hoverThumb = s.edgeHover.ThumbB64
+		}
+		s.edgeHover = nil
+	}
+	s.edgeHoverMu.Unlock()
 	s.lastRecvMu.Lock()
 	s.lastRecv = &LastReceivedItem{
 		ID:         id,
@@ -693,6 +720,8 @@ func (s *Server) handleUploadFinish(w http.ResponseWriter, r *http.Request) {
 		DeviceName: st.DeviceName,
 		Size:       st.TotalSize,
 		IsImage:    isImg,
+		IsVideo:    isVid,
+		ThumbB64:   hoverThumb,
 		Timestamp:  time.Now().Format("15:04:05"),
 	}
 	s.lastRecvMu.Unlock()
@@ -3823,11 +3852,110 @@ func (s *Server) handleLocalLastReceived(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (s *Server) handleEdgeHover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed."})
+		return
+	}
+	if _, ok, _ := s.authorize(r); !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized."})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 512*1024)
+	var req EdgeHoverState
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid edge hover payload."})
+		return
+	}
+	// Strictly validate base64 thumbnail payload (max 200KB, base64 charset only)
+	if len(req.ThumbB64) > 200*1024 {
+		req.ThumbB64 = ""
+	} else if req.ThumbB64 != "" {
+		valid := true
+		for i := 0; i < len(req.ThumbB64); i++ {
+			c := req.ThumbB64[i]
+			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=') {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			req.ThumbB64 = ""
+		}
+	}
+	req.UpdatedAt = time.Now().UnixMilli()
+	if req.State == "cancel" {
+		s.edgeHoverMu.Lock()
+		s.edgeHover = nil
+		s.edgeHoverMu.Unlock()
+		s.broadcast(ProgressEvent{Type: "edge_hover", Status: "cancel"})
+		go platform.HideReceivePreview()
+		writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
+		return
+	}
+	s.edgeHoverMu.Lock()
+	if req.State == "dropping" && req.ThumbB64 == "" && s.edgeHover != nil {
+		req.ThumbB64 = s.edgeHover.ThumbB64
+	}
+	s.edgeHover = &req
+	s.edgeHoverMu.Unlock()
+	s.broadcast(ProgressEvent{Type: "edge_hover", Status: req.State, FileName: req.FileName})
+	cNow := s.cfg.Get()
+	if cNow.ReceivePopupCard {
+		go platform.ShowReceivePreview(cNow.Port, cNow.EdgePortalSide)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleLocalEdgeHover(w http.ResponseWriter, r *http.Request) {
+	s.edgeHoverMu.Lock()
+	h := s.edgeHover
+	if h != nil {
+		ageMs := time.Now().UnixMilli() - h.UpdatedAt
+		maxAge := int64(15000)
+		if h.State == "dropping" {
+			maxAge = 45000
+		}
+		if ageMs > maxAge {
+			s.edgeHover = nil
+			h = nil
+			go platform.HideReceivePreview()
+		}
+	}
+	s.edgeHoverMu.Unlock()
+	if h == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"active": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active":      true,
+		"state":       h.State,
+		"file_name":   h.FileName,
+		"device_name": h.DeviceName,
+		"is_image":    h.IsImage,
+		"is_video":    h.IsVideo,
+		"thumb_b64":   h.ThumbB64,
+		"updated_at":  h.UpdatedAt,
+	})
+}
+
 func (s *Server) handleLocalPreviewThumb(w http.ResponseWriter, r *http.Request) {
 	s.lastRecvMu.RLock()
 	item := s.lastRecv
 	s.lastRecvMu.RUnlock()
 	if item == nil || !item.IsImage || item.FinalPath == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, item.FinalPath)
+}
+
+func (s *Server) handleLocalPreviewMedia(w http.ResponseWriter, r *http.Request) {
+	s.lastRecvMu.RLock()
+	item := s.lastRecv
+	s.lastRecvMu.RUnlock()
+	if item == nil || (!item.IsImage && !item.IsVideo) || item.FinalPath == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -4150,21 +4278,27 @@ const receivePreviewHTML = `<!DOCTYPE html>
   }
   .card {
     width: 100%; height: 100%;
-    padding: 12px;
-    border-radius: 20px;
-    border: 1px solid rgba(255,255,255,0.14);
+    padding: 13px;
+    border-radius: 22px;
+    border: 1.5px solid rgba(255,255,255,0.14);
     background: linear-gradient(180deg, #1C1C1E 0%, #111113 100%);
     display: flex; flex-direction: column; gap: 9px;
-    animation: popIn 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
+    animation: popIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .card.live {
+    border-color: #0A84FF;
+    box-shadow: inset 0 0 0 1px rgba(10,132,255,0.35);
   }
   @keyframes popIn {
-    from { opacity: 0; transform: scale(0.92) translateX(14px); }
-    to   { opacity: 1; transform: scale(1) translateX(0); }
+    from { opacity: 0; transform: scale(0.9); }
+    to   { opacity: 1; transform: scale(1); }
   }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .badge { display: flex; align-items: center; gap: 7px; min-width: 0; }
-  .badge img { width: 22px; height: 22px; border-radius: 6px; }
+  .badge img { width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0; }
   .from { font-size: 11.5px; font-weight: 700; color: #30D158; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card.live .from { color: #0A84FF; }
   .close-btn {
     width: 24px; height: 24px; border-radius: 50%; border: none;
     background: rgba(255,255,255,0.1); color: #F5F5F7; font-size: 13px; cursor: pointer;
@@ -4173,14 +4307,31 @@ const receivePreviewHTML = `<!DOCTYPE html>
   .close-btn:hover { background: rgba(255,255,255,0.2); }
   .preview {
     flex: 1; min-height: 0;
-    border-radius: 13px;
+    border-radius: 14px;
     background: #0A0A0C;
     border: 1px solid rgba(255,255,255,0.08);
     overflow: hidden;
     display: flex; align-items: center; justify-content: center;
     cursor: pointer;
+    position: relative;
   }
-  .preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .preview img, .preview video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .play-badge {
+    position: absolute;
+    width: 42px; height: 42px; border-radius: 50%;
+    background: rgba(0,0,0,0.58);
+    border: 1.5px solid rgba(255,255,255,0.85);
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+  }
+  .live-pill {
+    position: absolute;
+    bottom: 8px; left: 50%; transform: translateX(-50%);
+    padding: 4px 10px; border-radius: 99px;
+    background: rgba(0,122,255,0.92); color: #FFFFFF;
+    font-size: 10.5px; font-weight: 800; white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+  }
   .file-box { text-align: center; padding: 12px; }
   .file-ico { font-size: 38px; margin-bottom: 6px; }
   .file-ext { font-size: 11px; font-weight: 800; color: #0A84FF; letter-spacing: 0.8px; text-transform: uppercase; }
@@ -4189,7 +4340,7 @@ const receivePreviewHTML = `<!DOCTYPE html>
   .fsize { font-size: 11px; color: #98989D; margin-top: 1px; }
   .acts { display: flex; gap: 6px; }
   .btn {
-    flex: 1; height: 30px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.12);
+    flex: 1; height: 31px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12);
     background: #2C2C2E; color: #F5F5F7; font-size: 11.5px; font-weight: 600; cursor: pointer;
   }
   .btn:hover { background: #3A3A3C; }
@@ -4202,7 +4353,7 @@ const receivePreviewHTML = `<!DOCTYPE html>
     <div class="top">
       <div class="badge">
         <img src="/local/logo.png" alt="QD">
-        <div class="from" id="fromLbl">Received via QuickDrop</div>
+        <div class="from" id="fromLbl">QuickDrop LAN</div>
       </div>
       <button class="close-btn" onclick="closeCard()" title="Close">&times;</button>
     </div>
@@ -4213,10 +4364,10 @@ const receivePreviewHTML = `<!DOCTYPE html>
       </div>
     </div>
     <div class="meta">
-      <div class="fname" id="fname">Loading...</div>
+      <div class="fname" id="fname">Ready</div>
       <div class="fsize" id="fsize"></div>
     </div>
-    <div class="acts">
+    <div class="acts" id="actsRow">
       <button class="btn pri" onclick="openFile()">Open</button>
       <button class="btn" onclick="locateFile()">Folder</button>
       <button class="btn" id="copyBtn" style="display:none" onclick="copyImg()">Copy</button>
@@ -4225,7 +4376,9 @@ const receivePreviewHTML = `<!DOCTYPE html>
 <script>
 let item = null;
 let lastItemId = '';
+let lastHoverAt = 0;
 let autoTimer = null;
+const cardEl = document.getElementById('card');
 
 function fmtSize(b) {
   if (!b) return '';
@@ -4236,53 +4389,141 @@ function fmtSize(b) {
 }
 
 function closeCard() {
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
   if (typeof window.qdClosePreview === 'function') window.qdClosePreview();
   else window.close();
 }
 
-function resetAutoClose() {
+function resetAutoClose(ms) {
   if (autoTimer) clearTimeout(autoTimer);
-  autoTimer = setTimeout(closeCard, 9500);
+  autoTimer = setTimeout(closeCard, ms || 9500);
 }
 
-const cardEl = document.getElementById('card');
 cardEl.addEventListener('mouseenter', () => { if (autoTimer) clearTimeout(autoTimer); });
-cardEl.addEventListener('mouseleave', () => resetAutoClose());
+cardEl.addEventListener('mouseleave', () => { if (!cardEl.classList.contains('live')) resetAutoClose(6500); });
+
+function makePlayBadge() {
+  const d = document.createElement('div');
+  d.className = 'play-badge';
+  d.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="#FFFFFF"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>';
+  return d;
+}
+
+function makeFileFallback(fileName, isVideo) {
+  const wrap = document.createElement('div');
+  wrap.className = 'file-box';
+  const ico = document.createElement('div');
+  ico.className = 'file-ico';
+  ico.textContent = isVideo ? String.fromCodePoint(0x1F3AC) : String.fromCodePoint(0x1F4C4);
+  const extEl = document.createElement('div');
+  extEl.className = 'file-ext';
+  const parts = (fileName || '').split('.');
+  extEl.textContent = parts.length > 1 ? parts.pop().slice(0, 8).toUpperCase() : 'FILE';
+  wrap.appendChild(ico);
+  wrap.appendChild(extEl);
+  return wrap;
+}
+
+function isSafeB64(s) {
+  return typeof s === 'string' && s.length > 0 && /^[A-Za-z0-9+/=]+$/.test(s);
+}
+
+function renderLiveHover(h) {
+  cardEl.classList.add('live');
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+  const isDrop = h.state === 'dropping';
+  document.getElementById('fromLbl').textContent = (isDrop ? 'Receiving from ' : 'Live from ') + (h.device_name || 'Phone');
+  document.getElementById('fname').textContent = h.file_name || 'Incoming Item';
+  document.getElementById('fsize').textContent = isDrop ? 'Transferring over LAN...' : 'Release on phone edge to drop here';
+  document.getElementById('actsRow').style.display = 'none';
+  const box = document.getElementById('previewBox');
+  box.textContent = '';
+  if (isSafeB64(h.thumb_b64)) {
+    const img = document.createElement('img');
+    img.alt = 'Live';
+    img.src = 'data:image/jpeg;base64,' + h.thumb_b64;
+    box.appendChild(img);
+    if (h.is_video) box.appendChild(makePlayBadge());
+  } else {
+    box.appendChild(makeFileFallback(h.file_name, h.is_video));
+  }
+  const pill = document.createElement('div');
+  pill.className = 'live-pill';
+  pill.textContent = isDrop ? 'Receiving...' : 'Release to Drop';
+  box.appendChild(pill);
+}
+
+async function checkEdgeHover() {
+  try {
+    const r = await fetch('/local/api/edge-hover');
+    if (!r.ok) return false;
+    const h = await r.json();
+    if (h && h.active) {
+      if (h.updated_at !== lastHoverAt) {
+        lastHoverAt = h.updated_at || Date.now();
+        renderLiveHover(h);
+      }
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
 
 async function loadItem() {
+  if (await checkEdgeHover()) return;
   try {
     const r = await fetch('/local/api/last-received');
     if (!r.ok) return;
     const next = await r.json();
-    if (next.id && next.id === lastItemId) return;
+    if (next.id && next.id === lastItemId && !cardEl.classList.contains('live')) return;
     item = next;
     lastItemId = next.id || '';
+    cardEl.classList.remove('live');
+    document.getElementById('actsRow').style.display = 'flex';
     document.getElementById('fromLbl').textContent = 'From ' + (item.device_name || 'Device');
     document.getElementById('fname').textContent = item.file_name || 'Received File';
     document.getElementById('fsize').textContent = fmtSize(item.size) + (item.timestamp ? ' • ' + item.timestamp : '');
     const box = document.getElementById('previewBox');
+    box.textContent = '';
     if (item.is_image) {
-      box.innerHTML = '<img src="/local/api/preview-thumb?t=' + Date.now() + '" alt="Preview">';
+      const img = document.createElement('img');
+      img.alt = 'Preview';
+      img.src = '/local/api/preview-thumb?t=' + Date.now();
+      box.appendChild(img);
       document.getElementById('copyBtn').style.display = 'inline-block';
       document.getElementById('copyBtn').textContent = 'Copy';
+    } else if (item.is_video) {
+      if (isSafeB64(item.thumb_b64)) {
+        const img = document.createElement('img');
+        img.alt = 'Video';
+        img.src = 'data:image/jpeg;base64,' + item.thumb_b64;
+        box.appendChild(img);
+      } else {
+        const vid = document.createElement('video');
+        vid.src = '/local/api/preview-media?t=' + Date.now() + '#t=0.1';
+        vid.muted = true;
+        vid.preload = 'metadata';
+        vid.playsInline = true;
+        box.appendChild(vid);
+      }
+      box.appendChild(makePlayBadge());
+      document.getElementById('copyBtn').style.display = 'none';
     } else {
-      const parts = (item.file_name || '').split('.');
-      const ext = parts.length > 1 ? parts.pop().toUpperCase() : 'FILE';
-      box.innerHTML = '<div class="file-box"><div class="file-ico">&#128196;</div><div class="file-ext">' + ext + '</div></div>';
+      box.appendChild(makeFileFallback(item.file_name, false));
       document.getElementById('copyBtn').style.display = 'none';
     }
-    resetAutoClose();
+    resetAutoClose(9500);
   } catch (e) {}
 }
 
 async function openFile() {
-  if (!item || !item.final_path) return;
+  if (cardEl.classList.contains('live') || !item || !item.final_path) return;
   await fetch('/local/api/open-file', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ path: item.final_path }) });
   closeCard();
 }
 
 async function locateFile() {
-  if (!item || !item.final_path) return;
+  if (cardEl.classList.contains('live') || !item || !item.final_path) return;
   await fetch('/local/api/locate-file', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ path: item.final_path }) });
   closeCard();
 }
@@ -4302,15 +4543,22 @@ function connectLiveWS() {
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg && msg.status === 'completed') loadItem();
+        if (msg && msg.type === 'edge_hover') {
+          if (msg.status === 'cancel') {
+            lastHoverAt = 0;
+            closeCard();
+          } else {
+            checkEdgeHover();
+          }
+        } else if (msg && msg.status === 'completed') {
+          loadItem();
+        }
       } catch (e) {}
     };
     ws.onclose = () => setTimeout(connectLiveWS, 1500);
   } catch (e) {}
 }
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) loadItem();
-});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadItem(); });
 window.addEventListener('focus', loadItem);
 loadItem();
 connectLiveWS();

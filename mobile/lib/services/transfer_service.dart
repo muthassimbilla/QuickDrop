@@ -248,6 +248,34 @@ class TransferService extends ChangeNotifier {
     return dest;
   }
 
+  Future<void> sendEdgeHover(
+    SavedDevice dev, {
+    required String state,
+    String fileName = '',
+    bool isImage = false,
+    bool isVideo = false,
+    String thumbB64 = '',
+  }) async {
+    try {
+      await http.post(
+        Uri.parse('${dev.baseUrl}/api/edge-hover'),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-ID': store.settings.deviceId,
+          'X-Auth-Token': dev.authToken,
+        },
+        body: jsonEncode({
+          'state': state,
+          'file_name': fileName,
+          'device_name': store.settings.deviceName,
+          'is_image': isImage,
+          'is_video': isVideo,
+          'thumb_b64': thumbB64,
+        }),
+      ).timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
   Future<void> sendOpenLink(SavedDevice dev, String url) async {
     final res = await http.post(
       Uri.parse('${dev.baseUrl}/api/open-link'),

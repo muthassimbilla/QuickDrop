@@ -289,8 +289,8 @@ func PrewarmReceivePreview(port int, side string) {
 		"--ui-window",
 		"--url", url,
 		"--title", "QuickDrop Receive Preview",
-		"--w", "276",
-		"--h", "292",
+		"--w", "304",
+		"--h", "328",
 		"--fixed", "1",
 		"--topmost", "1",
 		"--keepalive", "1",
@@ -300,21 +300,25 @@ func PrewarmReceivePreview(port int, side string) {
 	_ = cmd.Start()
 }
 
-// ShowReceivePreview instantly wakes the pre-warmed floating preview card (0ms) or spawns it if not warm yet.
-func ShowReceivePreview(port int, side string) {
-	if side != "left" {
-		side = "right"
+// HideReceivePreview hides the floating center preview card when the user pulls back from the phone edge.
+func HideReceivePreview() {
+	if hwnd := findWindowByTitle("QuickDrop Receive Preview"); hwnd != 0 {
+		procShowWindow.Call(hwnd, swHide)
 	}
+}
+
+// ShowReceivePreview instantly wakes the pre-warmed floating preview card right in the center of the PC screen.
+func ShowReceivePreview(port int, side string) {
 	previewMu.Lock()
 	defer previewMu.Unlock()
 
 	if hwnd := findWindowByTitle("QuickDrop Receive Preview"); hwnd != 0 {
 		lastPreviewAt = time.Now()
-		positionReceivePreview(hwnd, side, 276, 292, 20, true)
+		positionReceivePreview(hwnd, side, 304, 328, 22, true)
 		procShowWindow.Call(hwnd, swShowNoActivate)
 		return
 	}
-	if time.Since(lastPreviewAt) < 500*time.Millisecond {
+	if time.Since(lastPreviewAt) < 400*time.Millisecond {
 		return
 	}
 	lastPreviewAt = time.Now()
@@ -328,8 +332,8 @@ func ShowReceivePreview(port int, side string) {
 		"--ui-window",
 		"--url", url,
 		"--title", "QuickDrop Receive Preview",
-		"--w", "276",
-		"--h", "292",
+		"--w", "304",
+		"--h", "328",
 		"--fixed", "1",
 		"--topmost", "1",
 		"--keepalive", "1",
@@ -727,13 +731,10 @@ func positionReceivePreview(hwnd uintptr, side string, logicalW, logicalH, logic
 	w := scale(logicalW)
 	h := scale(logicalH)
 	r := scale(logicalRadius)
-	pad := scale(18)
 	screenW, _, _ := procGetSystemMetrics.Call(smCxScreen)
 	screenH, _, _ := procGetSystemMetrics.Call(smCyScreen)
-	x := int(screenW) - w - pad
-	if side == "left" {
-		x = pad
-	}
+	// Always pop cleanly in the CENTER of the PC screen (Mouse Without Borders / AirDrop style)
+	x := (int(screenW) - w) / 2
 	if x < 0 {
 		x = 0
 	}

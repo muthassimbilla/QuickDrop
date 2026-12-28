@@ -104,4 +104,14 @@ class NativeBridge {
     }
   }
 
+  static Future<Uint8List?> getMicroThumbnail(String filePath, {bool isVideo = false}) async {
+    try {
+      return await _ch.invokeMethod<Uint8List>('getMicroThumbnail', {
+        'path': filePath,
+        'isVideo': isVideo,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
 }

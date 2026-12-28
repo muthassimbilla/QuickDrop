@@ -103,4 +103,6 @@ func PrewarmReceivePreview(port int, side string) {}
 
 func ShowReceivePreview(port int, side string) {}
 
+func HideReceivePreview() {}
+
 func HideCmdWindow(cmd *exec.Cmd) {}
