@@ -3850,17 +3850,6 @@ func (s *Server) isAllowedLocalPath(rawPath string) bool {
 			return true
 		}
 	}
-	// Allow exact match to known clipboard image history
-	s.clipMu.RLock()
-	for _, c := range s.clipHistory {
-		if c.ImagePath != "" {
-			if absClip, err := filepath.Abs(c.ImagePath); err == nil && strings.ToLower(filepath.Clean(absClip)) == normTarget {
-				s.clipMu.RUnlock()
-				return true
-			}
-		}
-	}
-	s.clipMu.RUnlock()
 	return false
 }
 
