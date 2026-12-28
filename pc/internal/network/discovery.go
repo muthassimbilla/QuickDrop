@@ -193,13 +193,51 @@ func (d *DiscoveryService) broadcastLoop() {
 	}
 }
 
+func (d *DiscoveryService) MarkPeerSeen(deviceID, name, deviceType, ip string, port int) {
+	if deviceID == "" || ip == "" {
+		return
+	}
+	if port <= 0 {
+		port = 53317
+	}
+	d.mu.Lock()
+	prev := d.peers[deviceID]
+	if name == "" {
+		name = prev.DeviceName
+	}
+	if deviceType == "" {
+		deviceType = prev.DeviceType
+		if deviceType == "" {
+			deviceType = "phone"
+		}
+	}
+	d.peers[deviceID] = PeerBeacon{
+		DeviceID:   deviceID,
+		DeviceName: name,
+		DeviceType: deviceType,
+		Port:       port,
+		IP:         ip,
+		LastSeen:   time.Now().Unix(),
+	}
+	d.mu.Unlock()
+}
+
+func (d *DiscoveryService) RemovePeer(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	d.mu.Lock()
+	delete(d.peers, deviceID)
+	d.mu.Unlock()
+}
+
 func (d *DiscoveryService) OnlinePeers() map[string]PeerBeacon {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	now := time.Now().Unix()
 	out := make(map[string]PeerBeacon)
 	for id, p := range d.peers {
-		if now-p.LastSeen <= 10 {
+		if now-p.LastSeen <= 25 {
 			out[id] = p
 		}
 	}
@@ -209,7 +247,7 @@ func (d *DiscoveryService) OnlinePeers() map[string]PeerBeacon {
 func (d *DiscoveryService) ResolvePeerAddr(deviceID string, fallbackIP string, fallbackPort int) (string, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	if p, ok := d.peers[deviceID]; ok && time.Now().Unix()-p.LastSeen <= 10 {
+	if p, ok := d.peers[deviceID]; ok && time.Now().Unix()-p.LastSeen <= 25 {
 		return fmt.Sprintf("http://%s:%d", p.IP, p.Port), true
 	}
 	if fallbackIP != "" && fallbackPort > 0 {

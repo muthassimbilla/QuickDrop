@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,6 +41,10 @@ var (
 	procIsWindowVisible     = user32.NewProc("IsWindowVisible")
 	procReleaseCapture      = user32.NewProc("ReleaseCapture")
 	procExtractIconW        = shell32.NewProc("ExtractIconW")
+	procSetWindowsHookExW   = user32.NewProc("SetWindowsHookExW")
+	procUnhookWindowsHookEx = user32.NewProc("UnhookWindowsHookEx")
+	procCallNextHookEx      = user32.NewProc("CallNextHookEx")
+	procGetCurrentThreadId  = kernel32.NewProc("GetCurrentThreadId")
 )
 
 const (
@@ -75,7 +80,30 @@ const (
 	swpFrameChanged    = 0x0020
 	smCxScreen         = 0
 	smCyScreen         = 1
+	whCBT              = 5
+	hcbtCreateWnd      = 3
+	wsExNoActivate     = 0x08000000
 )
+
+type createStructW struct {
+	CreateParams uintptr
+	Instance     uintptr
+	Menu         uintptr
+	Parent       uintptr
+	Cy           int32
+	Cx           int32
+	Y            int32
+	X            int32
+	Style        uint32
+	Name         uintptr
+	Class        uintptr
+	ExStyle      uint32
+}
+
+type cbtCreateWnd struct {
+	Lpcs            *createStructW
+	HwndInsertAfter uintptr
+}
 
 var origWndProc uintptr
 var (
@@ -314,6 +342,7 @@ func ShowReceivePreview(port int, side string) {
 
 	if hwnd := findWindowByTitle("QuickDrop Receive Preview"); hwnd != 0 {
 		lastPreviewAt = time.Now()
+		applyTopNotchPillStyle(hwnd, true)
 		positionReceivePreview(hwnd, side, 304, 328, 22, true)
 		procShowWindow.Call(hwnd, swShowNoActivate)
 		return
@@ -406,6 +435,9 @@ func keepaliveWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 }
 
 func RunNativeWindowFromArgs(args []string) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	fs := flag.NewFlagSet("ui-window", flag.ContinueOnError)
 	urlStr := fs.String("url", "", "URL to display")
 	title := fs.String("title", "QuickDrop LAN", "Window title")
@@ -447,28 +479,50 @@ func RunNativeWindowFromArgs(args []string) {
 	dataDir := filepath.Join(localAppData, "QuickDropLAN", "WebView2")
 	_ = os.MkdirAll(dataDir, 0o755)
 
-	initW := uint(*width)
-	initH := uint(*height)
-	initCenter := true
-	if *hidden == 1 {
-		// Prevent any visible blank window flash during silent background pre-warm
-		initW = 1
-		initH = 1
-		initCenter = false
+	frameless := *pill == 1 || *splash == 1 || *edge != "" || *preview != ""
+	suppressFlash := *hidden == 1 || frameless
+
+	var cbtHook uintptr
+	if suppressFlash {
+		// Park hidden & frameless WebView2 windows off-screen (-32000,-32000) with WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE
+		// BEFORE CreateWindowExW + ShowWindow(SW_SHOW) run inside go-webview2, eliminating all tiny/blank startup flashes.
+		intercepted := false
+		cbtCb := syscall.NewCallback(func(nCode, wParam, lParam uintptr) uintptr {
+			if int32(nCode) == hcbtCreateWnd && !intercepted && lParam != 0 {
+				cbt := (*cbtCreateWnd)(unsafe.Pointer(lParam))
+				if cbt.Lpcs != nil && cbt.Lpcs.Parent == 0 {
+					cbt.Lpcs.X = -32000
+					cbt.Lpcs.Y = -32000
+					cbt.Lpcs.ExStyle = (cbt.Lpcs.ExStyle | wsExToolWindow | wsExNoActivate) &^ wsExAppWindow
+					if frameless {
+						cbt.Lpcs.Style = wsPopup
+						cbt.Lpcs.ExStyle |= wsExTopmost
+					}
+					intercepted = true
+				}
+			}
+			ret, _, _ := procCallNextHookEx.Call(cbtHook, nCode, wParam, lParam)
+			return ret
+		})
+		tid, _, _ := procGetCurrentThreadId.Call()
+		cbtHook, _, _ = procSetWindowsHookExW.Call(whCBT, cbtCb, 0, tid)
 	}
 
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
-		AutoFocus: *hidden == 0,
+		AutoFocus: *hidden == 0 && !frameless,
 		DataPath:  dataDir,
 		WindowOptions: webview2.WindowOptions{
 			Title:  *title,
-			Width:  initW,
-			Height: initH,
+			Width:  uint(*width),
+			Height: uint(*height),
 			IconId: 1,
-			Center: initCenter,
+			Center: !suppressFlash,
 		},
 	})
+	if cbtHook != 0 {
+		procUnhookWindowsHookEx.Call(cbtHook)
+	}
 	if w == nil {
 		if *hidden == 0 {
 			_ = openEdgeFallback(*urlStr, *width, *height)
@@ -483,20 +537,26 @@ func RunNativeWindowFromArgs(args []string) {
 			procShowWindow.Call(hwnd, swHide)
 		}
 		if *pill == 1 {
-			applyTopNotchPillStyle(hwnd)
+			applyTopNotchPillStyle(hwnd, true)
 			positionDynamicPill(hwnd, 160, 16, 10)
 		} else if *splash == 1 {
-			applyTopNotchPillStyle(hwnd)
-			positionCenteredSplash(hwnd, *width, *height, 20)
+			// Keep splash hidden until HTML/logo paints via qdSplashReady() (zero blank popup frame)
+			applyTopNotchPillStyle(hwnd, false)
+			procShowWindow.Call(hwnd, swHide)
 		} else if *edge != "" {
-			applyTopNotchPillStyle(hwnd)
+			applyTopNotchPillStyle(hwnd, true)
 			positionEdgePortal(hwnd, *edge, 5, 72, 4)
 		} else if *preview != "" {
-			applyTopNotchPillStyle(hwnd)
+			applyTopNotchPillStyle(hwnd, *hidden == 0)
 			positionReceivePreview(hwnd, *preview, *width, *height, 20, *hidden == 0)
 		} else {
 			applyNativeWindowChrome(hwnd, dark, *topmost == 1)
 			if *hidden == 1 {
+				// Restore normal taskbar/focus ExStyle while hidden so future opens behave normally
+				exStyleIdx := gwlExStyle
+				exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(exStyleIdx))
+				exStyle = exStyle &^ (wsExToolWindow | wsExNoActivate)
+				procSetWindowLongPtrW.Call(hwnd, uintptr(exStyleIdx), exStyle)
 				positionCenteredHidden(hwnd, *width, *height)
 			}
 		}
@@ -535,6 +595,24 @@ func RunNativeWindowFromArgs(args []string) {
 			}
 		})
 	})
+	var splashShown sync.Once
+	showSplashNow := func() {
+		splashShown.Do(func() {
+			if hwnd != 0 && *splash == 1 {
+				applyTopNotchPillStyle(hwnd, true)
+				positionCenteredSplash(hwnd, *width, *height, 20)
+			}
+		})
+	}
+	_ = w.Bind("qdSplashReady", func() {
+		w.Dispatch(showSplashNow)
+	})
+	if *splash == 1 {
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			w.Dispatch(showSplashNow)
+		}()
+	}
 	_ = w.Bind("qdCloseSplash", func() {
 		w.Dispatch(func() {
 			w.Terminate()
@@ -580,17 +658,25 @@ func RunNativeWindowFromArgs(args []string) {
 	w.Run()
 }
 
-func applyTopNotchPillStyle(hwnd uintptr) {
+func applyTopNotchPillStyle(hwnd uintptr, show bool) {
 	styleIdx := gwlStyle
 	exStyleIdx := gwlExStyle
-	procSetWindowLongPtrW.Call(hwnd, uintptr(styleIdx), uintptr(wsPopup|wsVisible))
+	style := uintptr(wsPopup)
+	if show {
+		style = uintptr(wsPopup | wsVisible)
+	}
+	procSetWindowLongPtrW.Call(hwnd, uintptr(styleIdx), style)
 	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(exStyleIdx))
-	exStyle = (exStyle | wsExTopmost | wsExToolWindow) &^ wsExAppWindow
+	exStyle = (exStyle | wsExTopmost | wsExToolWindow | wsExNoActivate) &^ wsExAppWindow
 	procSetWindowLongPtrW.Call(hwnd, uintptr(exStyleIdx), exStyle)
 	cornerPref := int32(dwmwcpDoNotRound)
 	procDwmSetWindowAttr.Call(hwnd, dwmwaCornerPref, uintptr(unsafe.Pointer(&cornerPref)), unsafe.Sizeof(cornerPref))
 	hwndTopmost := ^uintptr(0)
-	procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpFrameChanged|swpShowWindow)
+	flags := uintptr(swpNoMove | swpNoSize | swpNoActivate | swpFrameChanged | swpHideWindow)
+	if show {
+		flags = uintptr(swpNoMove | swpNoSize | swpNoActivate | swpFrameChanged | swpShowWindow)
+	}
+	procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, flags)
 }
 
 func positionDynamicPill(hwnd uintptr, logicalW, logicalH, logicalRadius int) {

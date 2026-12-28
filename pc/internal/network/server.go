@@ -367,6 +367,19 @@ func (s *Server) authorize(r *http.Request) (string, bool, bool) {
 	devID := r.Header.Get("X-Device-ID")
 	tok := r.Header.Get("X-Auth-Token")
 	ok, autoAccept := s.cfg.IsAuthorized(devID, tok)
+	if ok && devID != "" {
+		ip := r.RemoteAddr
+		if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			ip = h
+		}
+		if ip != "" && ip != "127.0.0.1" && ip != "::1" {
+			c := s.cfg.Get()
+			if dev, exists := c.TrustedDevices[devID]; exists {
+				s.discovery.MarkPeerSeen(devID, dev.Name, dev.DeviceType, ip, dev.LastPort)
+				s.cfg.UpdateDeviceEndpoint(devID, ip, dev.LastPort)
+			}
+		}
+	}
 	return devID, ok, autoAccept
 }
 
@@ -1066,6 +1079,27 @@ func (s *Server) handleLocalRemoveDevice(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_ = s.cfg.RemoveDevice(req.DeviceID)
+	s.discovery.RemovePeer(req.DeviceID)
+	s.resumer.RemoveByDevice(req.DeviceID)
+	s.approvalMu.Lock()
+	for tid, pa := range s.approvals {
+		if pa.DeviceID == req.DeviceID {
+			delete(s.approvals, tid)
+			if st, ok := s.batchDecisions[tid]; ok {
+				select {
+				case <-st.done:
+				default:
+					st.accepted = false
+					close(st.done)
+				}
+			}
+		}
+	}
+	s.approvalMu.Unlock()
+	s.edgeHoverMu.Lock()
+	s.edgeHover = nil
+	s.edgeHoverMu.Unlock()
+	go platform.HideReceivePreview()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "removed"})
 }
 
@@ -1770,6 +1804,11 @@ const splashHTML = `<!DOCTYPE html>
     <div class="foot"><span>Starting background service...</span><span>System Tray</span></div>
   </div>
 <script>
+  requestAnimationFrame(function() {
+    requestAnimationFrame(function() {
+      if (window.qdSplashReady) window.qdSplashReady();
+    });
+  });
   setTimeout(function() {
     var c = document.getElementById('card');
     if (c) c.classList.add('fade');
@@ -2629,7 +2668,9 @@ function renderTransfers() {
   if (dfEl) {
     const prevDf = dfEl.value || 'all';
     const seenDevs = new Map();
-    all.forEach(t => { if (t.device_id) seenDevs.set(t.device_id, t.device_name || t.device_id); });
+    (appState.devices || []).forEach(d => {
+      if (d && d.id) seenDevs.set(d.id, d.name || d.id);
+    });
     let dfHtml = '<option value="all">All Devices</option>';
     seenDevs.forEach((nm, id) => { dfHtml += '<option value="' + escapeHtml(id) + '">' + escapeHtml(nm) + '</option>'; });
     if (dfEl.innerHTML !== dfHtml) {
@@ -2637,7 +2678,8 @@ function renderTransfers() {
       dfEl.value = seenDevs.has(prevDf) ? prevDf : 'all';
     }
     if (dfEl.value && dfEl.value !== 'all') {
-      list = list.filter(t => t.device_id === dfEl.value);
+      const selName = seenDevs.get(dfEl.value) || '';
+      list = list.filter(t => t.device_id === dfEl.value || (selName && t.device_name === selName));
     }
   }
 
@@ -2965,9 +3007,11 @@ async function saveDevPerms(id) {
   });
 }
 async function removeDev(id) {
-  const ok = await showPopup('Remove Device?', 'This phone will need to scan QR again to reconnect.', { confirm: true, confirmLabel: 'Remove' });
+  const ok = await showPopup('Remove Device?', 'This device and its transfer history will be removed. It will need to scan QR again to reconnect.', { confirm: true, confirmLabel: 'Remove' });
   if (!ok) return;
   await fetch('/local/api/device/remove', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({device_id:id}) });
+  const dfEl = document.getElementById('devFilter');
+  if (dfEl && dfEl.value === id) dfEl.value = 'all';
   loadState();
 }
 
@@ -4562,6 +4606,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) load
 window.addEventListener('focus', loadItem);
 loadItem();
 connectLiveWS();
+setInterval(checkEdgeHover, 250);
 setInterval(loadItem, 900);
 </script>
 </body>

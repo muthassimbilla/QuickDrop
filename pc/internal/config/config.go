@@ -266,25 +266,19 @@ func (s *Store) RemoveDevice(id string) error {
 }
 
 func (s *Store) IsAuthorized(deviceID, token string) (bool, bool) {
+	if deviceID == "" || token == "" {
+		return false, false
+	}
 	s.mu.RLock()
 	dev, ok := s.data.TrustedDevices[deviceID]
-	pairTok := s.data.PairToken
 	globalAuto := s.data.GlobalAutoAccept
 	s.mu.RUnlock()
 
 	if ok && dev.Token == token {
-		return true, globalAuto && dev.Trusted
+		// Per-device Auto-Accept ("Always Auto-Accept from this device") works even if GlobalAutoAccept is off
+		return true, dev.Trusted || globalAuto
 	}
-	if deviceID != "" && pairTok != "" && token == pairTok {
-		_ = s.UpsertDevice(TrustedDevice{
-			ID:         deviceID,
-			Name:       "Paired Mobile",
-			DeviceType: "phone",
-			Token:      token,
-			Trusted:    true,
-		})
-		return true, globalAuto
-	}
+	// Never auto-re-pair a removed/unpaired device here; pairing must happen via /api/pair (QR / Pair Code)
 	return false, false
 }
 

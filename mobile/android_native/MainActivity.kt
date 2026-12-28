@@ -2,16 +2,20 @@ package com.quickdrop.quickdrop_mobile
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Size
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -26,7 +30,7 @@ class MainActivity : FlutterActivity() {
     private val channelName = "com.quickdrop.lan/native"
     private var methodChannel: MethodChannel? = null
     private var pendingShare: Map<String, Any>? = null
-    private val thumbExecutor = Executors.newFixedThreadPool(2)
+    private val thumbExecutor = Executors.newFixedThreadPool(4)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -74,11 +78,20 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     } catch (_: Exception) { result.success(false) }
                 }
+                "queryGalleryMedia" -> {
+                    val isVideo = call.argument<Boolean>("isVideo") ?: false
+                    val limit = call.argument<Int>("limit") ?: 180
+                    thumbExecutor.execute {
+                        val items = queryGalleryMedia(isVideo, limit)
+                        runOnUiThread { result.success(items) }
+                    }
+                }
                 "getMicroThumbnail" -> {
                     val path = call.argument<String>("path") ?: ""
                     val isVideo = call.argument<Boolean>("isVideo") ?: false
+                    val mediaId = (call.argument<Number>("mediaId")?.toLong()) ?: 0L
                     thumbExecutor.execute {
-                        val bytes = generateMicroThumbnail(path, isVideo)
+                        val bytes = generateMicroThumbnail(path, isVideo, mediaId)
                         runOnUiThread { result.success(bytes) }
                     }
                 }
@@ -245,33 +258,106 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) { false }
     }
 
-    private fun generateMicroThumbnail(path: String, isVideo: Boolean): ByteArray? {
-        return try {
-            val f = File(path)
-            if (!f.exists() || !f.isFile) return null
-            var bmp: Bitmap? = null
-            if (isVideo) {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(path)
-                    bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 260, 260)
-                    } else {
-                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    }
-                } finally {
-                    try { retriever.release() } catch (_: Exception) {}
-                }
+    private fun queryGalleryMedia(isVideo: Boolean, limit: Int): List<Map<String, Any>> {
+        val out = ArrayList<Map<String, Any>>()
+        try {
+            val uri = if (isVideo) {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             } else {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(path, opts)
-                var sample = 1
-                val maxDim = maxOf(opts.outWidth, opts.outHeight)
-                while (maxDim / sample > 280) {
-                    sample *= 2
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DATA,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED
+            )
+            val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            contentResolver.query(uri, projection, null, null, sortOrder)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                while (cursor.moveToNext() && out.size < limit) {
+                    val path = if (dataCol >= 0) cursor.getString(dataCol) else null
+                    if (path.isNullOrEmpty()) continue
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                    if (size <= 0L) continue
+                    val id = if (idCol >= 0) cursor.getLong(idCol) else 0L
+                    val modMs = if (modCol >= 0) cursor.getLong(modCol) * 1000L else 0L
+                    out.add(
+                        mapOf(
+                            "id" to id,
+                            "path" to path,
+                            "size" to size,
+                            "modifiedMs" to modMs
+                        )
+                    )
                 }
-                val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                bmp = BitmapFactory.decodeFile(path, decOpts)
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    private fun generateMicroThumbnail(path: String, isVideo: Boolean, mediaId: Long = 0L): ByteArray? {
+        return try {
+            var bmp: Bitmap? = null
+            // 1. Fastest path (Android 10+): hardware-cached MediaStore thumbnail (~5ms for photos AND videos!)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaId > 0L) {
+                try {
+                    val baseUri = if (isVideo) {
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    } else {
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    }
+                    val itemUri = ContentUris.withAppendedId(baseUri, mediaId)
+                    bmp = contentResolver.loadThumbnail(itemUri, Size(220, 220), null)
+                } catch (_: Exception) {
+                    bmp = null
+                }
+            }
+            // 2. Fallback paths when MediaStore cache misses or mediaId is unavailable
+            if (bmp == null) {
+                val f = File(path)
+                if (!f.exists() || !f.isFile) return null
+                if (isVideo) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        try {
+                            bmp = ThumbnailUtils.createVideoThumbnail(f, Size(220, 220), null)
+                        } catch (_: Exception) {}
+                    } else {
+                        @Suppress("DEPRECATION")
+                        try {
+                            bmp = ThumbnailUtils.createVideoThumbnail(path, MediaStore.Video.Thumbnails.MINI_KIND)
+                        } catch (_: Exception) {}
+                    }
+                    if (bmp == null) {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(path)
+                            bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                retriever.getScaledFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
+                                    ?: retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
+                            } else {
+                                retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                    ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            try { retriever.release() } catch (_: Exception) {}
+                        }
+                    }
+                } else {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(path, opts)
+                    var sample = 1
+                    val maxDim = maxOf(opts.outWidth, opts.outHeight)
+                    while (maxDim / sample > 260) {
+                        sample *= 2
+                    }
+                    val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    bmp = BitmapFactory.decodeFile(path, decOpts)
+                }
             }
             if (bmp == null) return null
             val maxSide = 240

@@ -350,3 +350,24 @@ func (rm *ResumeManager) RecordCompletedReceive(rec TransferState) {
 	rm.records[rec.ID] = &rec
 	_ = rm.persistLocked()
 }
+
+func (rm *ResumeManager) RemoveByDevice(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	changed := false
+	for id, rec := range rm.records {
+		if rec.DeviceID == deviceID {
+			if rec.PartPath != "" {
+				_ = os.Remove(rec.PartPath)
+			}
+			delete(rm.records, id)
+			changed = true
+		}
+	}
+	if changed {
+		_ = rm.persistLocked()
+	}
+}

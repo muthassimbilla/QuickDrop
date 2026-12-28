@@ -104,11 +104,32 @@ class NativeBridge {
     }
   }
 
-  static Future<Uint8List?> getMicroThumbnail(String filePath, {bool isVideo = false}) async {
+  static Future<List<Map<String, dynamic>>> queryGalleryMedia({
+    required bool isVideo,
+    int limit = 180,
+  }) async {
+    try {
+      final res = await _ch.invokeMethod<List>('queryGalleryMedia', {
+        'isVideo': isVideo,
+        'limit': limit,
+      });
+      if (res != null) {
+        return res.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  static Future<Uint8List?> getMicroThumbnail(
+    String filePath, {
+    bool isVideo = false,
+    int mediaId = 0,
+  }) async {
     try {
       return await _ch.invokeMethod<Uint8List>('getMicroThumbnail', {
         'path': filePath,
         'isVideo': isVideo,
+        'mediaId': mediaId,
       });
     } catch (_) {
       return null;

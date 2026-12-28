@@ -16,7 +16,8 @@ class _ScannedEntry {
   final int size;
   final bool isDir;
   final int modifiedMs;
-  const _ScannedEntry(this.path, this.size, this.isDir, this.modifiedMs);
+  final int mediaId;
+  const _ScannedEntry(this.path, this.size, this.isDir, this.modifiedMs, {this.mediaId = 0});
 }
 
 List<_ScannedEntry> _scanMediaIsolate(Map<String, dynamic> args) {
@@ -178,18 +179,33 @@ class _ShelfScreenState extends State<ShelfScreen> {
     if (!mounted) return;
     setState(() => _loading = true);
     if (_category == 0) {
-      final items = await compute(_scanMediaIsolate, {
-        'exts': _imgExts.toList(),
-        'roots': [
-          '$_rootStorage/DCIM/Camera',
-          '$_rootStorage/DCIM/Screenshots',
-          '$_rootStorage/Pictures',
-          '$_rootStorage/Download',
-          '$_rootStorage/WhatsApp/Media/WhatsApp Images',
-          '$_rootStorage/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images',
-          '$_rootStorage/DCIM',
-        ],
-      });
+      final nativeRows = await NativeBridge.queryGalleryMedia(isVideo: false, limit: 180);
+      List<_ScannedEntry> items;
+      if (nativeRows.isNotEmpty) {
+        items = nativeRows
+            .map((m) => _ScannedEntry(
+                  (m['path'] ?? '').toString(),
+                  (m['size'] as num?)?.toInt() ?? 0,
+                  false,
+                  (m['modifiedMs'] as num?)?.toInt() ?? 0,
+                  mediaId: (m['id'] as num?)?.toInt() ?? 0,
+                ))
+            .where((e) => e.path.isNotEmpty)
+            .toList();
+      } else {
+        items = await compute(_scanMediaIsolate, {
+          'exts': _imgExts.toList(),
+          'roots': [
+            '$_rootStorage/DCIM/Camera',
+            '$_rootStorage/DCIM/Screenshots',
+            '$_rootStorage/Pictures',
+            '$_rootStorage/Download',
+            '$_rootStorage/WhatsApp/Media/WhatsApp Images',
+            '$_rootStorage/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images',
+            '$_rootStorage/DCIM',
+          ],
+        });
+      }
       if (mounted) {
         setState(() {
           _photos = items;
@@ -197,17 +213,32 @@ class _ShelfScreenState extends State<ShelfScreen> {
         });
       }
     } else if (_category == 1) {
-      final items = await compute(_scanMediaIsolate, {
-        'exts': _vidExts.toList(),
-        'roots': [
-          '$_rootStorage/DCIM/Camera',
-          '$_rootStorage/Movies',
-          '$_rootStorage/Download',
-          '$_rootStorage/WhatsApp/Media/WhatsApp Video',
-          '$_rootStorage/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video',
-          '$_rootStorage/DCIM',
-        ],
-      });
+      final nativeRows = await NativeBridge.queryGalleryMedia(isVideo: true, limit: 120);
+      List<_ScannedEntry> items;
+      if (nativeRows.isNotEmpty) {
+        items = nativeRows
+            .map((m) => _ScannedEntry(
+                  (m['path'] ?? '').toString(),
+                  (m['size'] as num?)?.toInt() ?? 0,
+                  false,
+                  (m['modifiedMs'] as num?)?.toInt() ?? 0,
+                  mediaId: (m['id'] as num?)?.toInt() ?? 0,
+                ))
+            .where((e) => e.path.isNotEmpty)
+            .toList();
+      } else {
+        items = await compute(_scanMediaIsolate, {
+          'exts': _vidExts.toList(),
+          'roots': [
+            '$_rootStorage/DCIM/Camera',
+            '$_rootStorage/Movies',
+            '$_rootStorage/Download',
+            '$_rootStorage/WhatsApp/Media/WhatsApp Video',
+            '$_rootStorage/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video',
+            '$_rootStorage/DCIM',
+          ],
+        });
+      }
       if (mounted) {
         setState(() {
           _videos = items;
@@ -232,16 +263,26 @@ class _ShelfScreenState extends State<ShelfScreen> {
     }
   }
 
-  void _ensureVideoThumb(String path) {
+  int _mediaIdForPath(String path) {
+    for (final e in _photos) {
+      if (e.path == path) return e.mediaId;
+    }
+    for (final e in _videos) {
+      if (e.path == path) return e.mediaId;
+    }
+    return 0;
+  }
+
+  void _ensureThumb(String path, {required bool isVideo, int mediaId = 0}) {
     if (_videoThumbCache.containsKey(path) || _thumbLoading.contains(path)) return;
     _thumbLoading.add(path);
-    NativeBridge.getMicroThumbnail(path, isVideo: true).then((bytes) {
+    NativeBridge.getMicroThumbnail(path, isVideo: isVideo, mediaId: mediaId).then((bytes) {
       _thumbLoading.remove(path);
-      if (_videoThumbCache.length >= 60) {
+      if (_videoThumbCache.length >= 120) {
         _videoThumbCache.remove(_videoThumbCache.keys.first);
       }
       _videoThumbCache[path] = bytes;
-      if (mounted && _category == 1) {
+      if (mounted && ((isVideo && _category == 1) || (!isVideo && _category == 0))) {
         setState(() {});
       }
     });
@@ -265,33 +306,54 @@ class _ShelfScreenState extends State<ShelfScreen> {
     String thumbB64 = '';
     int count = entities?.length ?? 1;
 
+    String? firstPath;
     if (entities != null && entities.isNotEmpty) {
       final first = entities.first;
       fileName = p.basename(first.path);
       if (first is File) {
+        firstPath = first.path;
         final ext = p.extension(first.path).toLowerCase();
         isImage = _imgExts.contains(ext);
         isVideo = _vidExts.contains(ext);
-        if ((state == 'hover' || state == 'dropping') && (isImage || isVideo)) {
-          Uint8List? thumb = isVideo ? _videoThumbCache[first.path] : null;
-          thumb ??= await NativeBridge.getMicroThumbnail(first.path, isVideo: isVideo);
-          if (state == 'hover' && seq != _hoverSeq) return; // superseded by cancel or drop
-          if (thumb != null && thumb.isNotEmpty) {
-            thumbB64 = base64Encode(thumb);
-          }
+        final cached = _videoThumbCache[first.path];
+        if (cached != null && cached.isNotEmpty) {
+          thumbB64 = base64Encode(cached);
         }
       }
     }
 
+    final displayName = count > 1 ? '$fileName (+${count - 1})' : fileName;
+    // 1. Fire IMMEDIATELY (0ms) so PC center preview pops up the instant the finger touches the phone edge!
     for (final dev in targets) {
       unawaited(widget.transferService.sendEdgeHover(
         dev,
         state: state,
-        fileName: count > 1 ? '$fileName (+${count - 1})' : fileName,
+        fileName: displayName,
         isImage: isImage,
         isVideo: isVideo,
         thumbB64: thumbB64,
       ));
+    }
+
+    // 2. If thumbnail was not cached yet, fetch via fast MediaStore (~10ms) and immediately upgrade the live PC preview!
+    if (thumbB64.isEmpty && firstPath != null && (state == 'hover' || state == 'dropping') && (isImage || isVideo)) {
+      final mid = _mediaIdForPath(firstPath);
+      final thumb = await NativeBridge.getMicroThumbnail(firstPath, isVideo: isVideo, mediaId: mid);
+      if (state == 'hover' && seq != _hoverSeq) return;
+      if (thumb != null && thumb.isNotEmpty) {
+        _videoThumbCache[firstPath] = thumb;
+        final b64 = base64Encode(thumb);
+        for (final dev in targets) {
+          unawaited(widget.transferService.sendEdgeHover(
+            dev,
+            state: state,
+            fileName: displayName,
+            isImage: isImage,
+            isVideo: isVideo,
+            thumbB64: b64,
+          ));
+        }
+      }
     }
   }
 
@@ -682,16 +744,28 @@ class _ShelfScreenState extends State<ShelfScreen> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  Image.file(
-                    file,
-                    fit: BoxFit.cover,
-                    cacheWidth: 160,
-                    gaplessPlayback: true,
-                    filterQuality: FilterQuality.low,
-                    errorBuilder: (_, __, ___) => Container(
-                      color: cs.surfaceContainerHigh,
-                      child: Icon(Icons.broken_image_rounded, color: cs.onSurfaceVariant),
-                    ),
+                  Builder(
+                    builder: (_) {
+                      _ensureThumb(item.path, isVideo: false, mediaId: item.mediaId);
+                      final cached = _videoThumbCache[item.path];
+                      if (cached != null && cached.isNotEmpty) {
+                        return Image.memory(cached, fit: BoxFit.cover, gaplessPlayback: true);
+                      }
+                      if (item.mediaId > 0 && !_videoThumbCache.containsKey(item.path)) {
+                        return Container(color: cs.surfaceContainerHigh);
+                      }
+                      return Image.file(
+                        file,
+                        fit: BoxFit.cover,
+                        cacheWidth: 160,
+                        gaplessPlayback: true,
+                        filterQuality: FilterQuality.low,
+                        errorBuilder: (_, __, ___) => Container(
+                          color: cs.surfaceContainerHigh,
+                          child: Icon(Icons.broken_image_rounded, color: cs.onSurfaceVariant),
+                        ),
+                      );
+                    },
                   ),
                   if (_multiSelect)
                     Positioned(
@@ -738,7 +812,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
         final item = _videos[idx];
         final file = File(item.path);
         final selected = _selectedPaths.contains(item.path);
-        _ensureVideoThumb(item.path);
+        _ensureThumb(item.path, isVideo: true, mediaId: item.mediaId);
         final thumb = _videoThumbCache[item.path];
 
         final card = RepaintBoundary(
