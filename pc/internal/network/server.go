@@ -683,26 +683,24 @@ func (s *Server) handleUploadFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !st.IsFolder {
-		ext := strings.ToLower(filepath.Ext(st.FileName))
-		isImg := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".gif" || ext == ".bmp"
-		s.lastRecvMu.Lock()
-		s.lastRecv = &LastReceivedItem{
-			ID:         id,
-			FileName:   st.FileName,
-			FinalPath:  st.FinalPath,
-			DeviceName: st.DeviceName,
-			Size:       st.TotalSize,
-			IsImage:    isImg,
-			Timestamp:  time.Now().Format("15:04:05"),
-		}
-		s.lastRecvMu.Unlock()
-		cNow := s.cfg.Get()
-		if cNow.ReceivePopupCard {
-			go platform.ShowReceivePreview(cNow.Port, cNow.EdgePortalSide)
-		} else {
-			platform.ShowNotification("File Received", fmt.Sprintf("Saved %s from %s", st.FileName, st.DeviceName))
-		}
+	ext := strings.ToLower(filepath.Ext(st.FileName))
+	isImg := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".gif" || ext == ".bmp"
+	s.lastRecvMu.Lock()
+	s.lastRecv = &LastReceivedItem{
+		ID:         id,
+		FileName:   st.FileName,
+		FinalPath:  st.FinalPath,
+		DeviceName: st.DeviceName,
+		Size:       st.TotalSize,
+		IsImage:    isImg,
+		Timestamp:  time.Now().Format("15:04:05"),
+	}
+	s.lastRecvMu.Unlock()
+	cNow := s.cfg.Get()
+	if cNow.ReceivePopupCard {
+		go platform.ShowReceivePreview(cNow.Port, cNow.EdgePortalSide)
+	} else if !st.IsFolder {
+		platform.ShowNotification("File Received", fmt.Sprintf("Saved %s from %s", st.FileName, st.DeviceName))
 	}
 
 	s.broadcast(ProgressEvent{
@@ -3434,26 +3432,26 @@ const approvalHTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Incoming File — QuickDrop LAN</title>
+<title>Incoming Transfer — QuickDrop LAN</title>
 <link rel="icon" type="image/png" href="/local/logo.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
-  :root { color-scheme:light; --bg:#F5F7FB; --surface:#FFFFFF; --surface-2:#EEF2F8; --border:#E2E8F0; --text:#0F172A; --muted:#64748B; --accent:#4F46E5; --accent-soft:#E0E7FF; }
-  html.dark { color-scheme:dark; --bg:#0B0F1A; --surface:#131A2B; --surface-2:#1B253B; --border:#23304A; --text:#F8FAFC; --muted:#94A3B8; --accent:#6366F1; --accent-soft:rgba(129,140,248,0.16); }
-  * { box-sizing:border-box; }
-  body { margin:0; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; align-items:center; justify-content:center; padding:14px; }
-  .card { background:var(--surface); border:1px solid var(--border); border-radius:20px; width:100%; padding:22px; box-shadow:0 12px 30px rgba(0,0,0,0.15); text-align:center; }
-  .icon-box { width:54px; height:54px; border-radius:16px; background:var(--accent-soft); color:var(--accent); display:inline-flex; align-items:center; justify-content:center; font-size:24px; font-weight:800; margin-bottom:12px; }
-  h2 { margin:0 0 6px; font-size:17px; }
-  .sender { font-size:13px; color:var(--muted); margin-bottom:14px; }
-  .file-box { background:var(--surface-2); border:1px solid var(--border); border-radius:12px; padding:12px; margin-bottom:14px; text-align:left; }
-  .fname { font-size:13.5px; font-weight:700; word-break:break-word; }
-  .fsize { font-size:12px; color:var(--muted); margin-top:3px; }
-  .trust-row { display:flex; align-items:center; justify-content:center; gap:8px; font-size:12.5px; color:var(--muted); margin-bottom:16px; cursor:pointer; }
-  .actions { display:flex; gap:10px; }
-  .btn { flex:1; border:none; border-radius:11px; padding:10px 14px; font-family:inherit; font-size:13.5px; font-weight:700; cursor:pointer; }
-  .btn.accept { background:var(--accent); color:#fff; }
-  html.dark .btn.accept { color: #FFFFFF; }
+  :root { color-scheme:light; --bg:#F5F5F7; --surface:#FFFFFF; --surface-2:#F2F2F7; --border:#E5E5EA; --text:#1C1C1E; --muted:#6E6E73; --accent:#007AFF; --accent-soft:rgba(0,122,255,0.12); }
+  html.dark { color-scheme:dark; --bg:#141416; --surface:#1C1C1E; --surface-2:#2C2C2E; --border:#38383A; --text:#F5F5F7; --muted:#98989D; --accent:#0A84FF; --accent-soft:rgba(10,132,255,0.18); }
+  * { box-sizing:border-box; user-select:none; }
+  html, body { margin:0; width:100%; height:100%; overflow:hidden; font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI Variable','Segoe UI',system-ui,sans-serif; background:var(--bg); color:var(--text); display:flex; align-items:center; justify-content:center; padding:12px; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:18px; width:100%; padding:18px; box-shadow:0 10px 28px rgba(0,0,0,0.16); text-align:center; }
+  .icon-box { width:46px; height:46px; border-radius:14px; background:var(--accent-soft); color:var(--accent); display:inline-flex; align-items:center; justify-content:center; font-size:22px; font-weight:800; margin-bottom:10px; }
+  h2 { margin:0 0 4px; font-size:16px; font-weight:800; }
+  .sender { font-size:12.5px; color:var(--muted); margin-bottom:12px; }
+  .file-box { background:var(--surface-2); border:1px solid var(--border); border-radius:12px; padding:10px 12px; margin-bottom:12px; text-align:left; }
+  .fname { font-size:13px; font-weight:700; word-break:break-word; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .fsize { font-size:11.5px; color:var(--muted); margin-top:2px; }
+  .trust-row { display:flex; align-items:center; justify-content:center; gap:7px; font-size:12px; color:var(--muted); margin-bottom:14px; cursor:pointer; }
+  .actions { display:flex; gap:9px; }
+  .btn { flex:1; border:none; border-radius:11px; padding:10px 12px; font-family:inherit; font-size:13px; font-weight:700; cursor:pointer; transition:opacity 140ms ease; }
+  .btn:disabled { opacity:0.6; cursor:default; }
+  .btn.accept { background:var(--accent); color:#FFFFFF; }
   .btn.decline { background:var(--surface-2); color:var(--text); border:1px solid var(--border); }
 </style>
 </head>
@@ -3468,31 +3466,50 @@ const approvalHTML = `<!DOCTYPE html>
     </div>
     <label class="trust-row"><input type="checkbox" id="trustChk"><span>Always Auto-Accept from this device</span></label>
     <div class="actions">
-      <button class="btn decline" onclick="decide(false)">Decline</button>
-      <button class="btn accept" onclick="decide(true)">Accept File</button>
+      <button class="btn decline" id="btnDecline" onclick="decide(false)">Decline</button>
+      <button class="btn accept" id="btnAccept" onclick="decide(true)">Accept File</button>
     </div>
   </div>
 <script>
 let currentId = '';
+let busy = false;
+function closePopup(){
+  if(typeof window.qdCloseWindow === 'function') window.qdCloseWindow();
+  else window.close();
+}
 function fmtBytes(b){if(!b||b<1024)return(b||0)+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';if(b<1073741824)return(b/1048576).toFixed(1)+' MB';return(b/1073741824).toFixed(2)+' GB';}
 async function syncTheme(){try{const r=await fetch('/local/api/theme');const d=await r.json();document.documentElement.classList.toggle('dark',!!d.dark);}catch{}}
 async function loadPending(){
-  const res = await fetch('/local/api/state'); const data = await res.json();
-  if(!data.approvals||!data.approvals.length){window.close();return;}
-  const a=data.approvals[0]; currentId=a.transfer_id;
-  const cnt = a.file_count || 1;
-  document.getElementById('sender').textContent = cnt > 1
-    ? (a.device_name + ' wants to send you ' + cnt + ' files')
-    : (a.device_name + ' wants to send you a file');
-  document.getElementById('fname').textContent = a.file_name;
-  document.getElementById('fsize').textContent = (cnt > 1 ? 'Total Size: ' : 'Size: ') + fmtBytes(a.total_size);
-  document.querySelector('.btn.accept').textContent = cnt > 1 ? ('Accept All (' + cnt + ')') : 'Accept File';
-  document.querySelector('.btn.decline').textContent = cnt > 1 ? 'Decline All' : 'Decline';
+  try {
+    const res = await fetch('/local/api/state');
+    const data = await res.json();
+    if(!data.approvals||!data.approvals.length){closePopup();return;}
+    const a=data.approvals[0]; currentId=a.transfer_id; busy=false;
+    const cnt = a.file_count || 1;
+    document.getElementById('sender').textContent = cnt > 1
+      ? (a.device_name + ' wants to send you ' + cnt + ' files')
+      : (a.device_name + ' wants to send you a file');
+    document.getElementById('fname').textContent = a.file_name;
+    document.getElementById('fsize').textContent = (cnt > 1 ? 'Total Size: ' : 'Size: ') + fmtBytes(a.total_size);
+    const btnA = document.getElementById('btnAccept');
+    const btnD = document.getElementById('btnDecline');
+    btnA.disabled = false; btnD.disabled = false;
+    btnA.textContent = cnt > 1 ? ('Accept All (' + cnt + ')') : 'Accept File';
+    btnD.textContent = cnt > 1 ? 'Decline All' : 'Decline';
+  } catch (e) { closePopup(); }
 }
 async function decide(accept){
-  if(!currentId)return window.close();
-  await fetch('/local/api/approval',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({transfer_id:currentId,accept,trust_device:document.getElementById('trustChk').checked})});
-  setTimeout(loadPending,250);
+  if(busy) return;
+  if(!currentId){ closePopup(); return; }
+  busy = true;
+  const btnA = document.getElementById('btnAccept');
+  const btnD = document.getElementById('btnDecline');
+  btnA.disabled = true; btnD.disabled = true;
+  if(accept) btnA.textContent = 'Accepting...'; else btnD.textContent = 'Declining...';
+  try {
+    await fetch('/local/api/approval',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({transfer_id:currentId,accept,trust_device:document.getElementById('trustChk').checked})});
+  } catch (e) {}
+  setTimeout(loadPending, 180);
 }
 syncTheme(); loadPending();
 </script>
@@ -3910,221 +3927,204 @@ const edgePortalHTML = `<!DOCTYPE html>
   * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
   html, body {
     width: 100%; height: 100%; overflow: hidden;
-    background: #0A0A0C;
-    color: #F5F5F7;
+    background: #007AFF;
+    color: #FFFFFF;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
   .portal {
     width: 100%; height: 100%;
-    background: #0A0A0C;
-    border: 1px solid rgba(255,255,255,0.14);
+    background: #007AFF;
     display: flex; align-items: center; justify-content: center;
-    transition: border-color 160ms ease, background 160ms ease;
     position: relative;
+    transition: background 150ms ease;
+    cursor: pointer;
   }
-  .portal.over {
-    background: #0D1B2E;
-    border-color: #30D158;
+  .portal.off { background: #48484A; }
+  .portal.drag {
+    background: #007AFF;
+    box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.35);
   }
-  .strip {
+  .portal.caught {
+    background: #007AFF;
+    box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.45);
+  }
+  /* Idle / hover ultra-narrow indicator */
+  .bar {
     width: 100%; height: 100%;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    display: flex; align-items: center; justify-content: center;
   }
-  .portal.expanded .strip { display: none; }
-  .beam {
-    width: 4px; height: 64px; border-radius: 99px;
-    background: linear-gradient(180deg, #0A84FF, #30D158);
-    box-shadow: 0 0 10px rgba(10,132,255,0.85);
+  .bar-glow {
+    width: 2px; height: 28px; border-radius: 99px;
+    background: rgba(255,255,255,0.72);
   }
-  .beam.off { background: #636366; box-shadow: none; }
-  .card {
+  .portal.drag .bar, .portal.caught .bar { display: none; }
+
+  /* Drag-over compact magnetic catch capsule */
+  .catch-zone {
     display: none;
     width: 100%; height: 100%;
-    padding: 14px;
     flex-direction: column;
     align-items: center;
-    justify-content: space-between;
-    text-align: center;
+    justify-content: center;
+    gap: 5px;
+    position: relative;
   }
-  .portal.expanded .card { display: flex; }
-  .hdr { display: flex; align-items: center; gap: 8px; width: 100%; }
-  .hdr img { width: 26px; height: 26px; border-radius: 7px; flex-shrink: 0; }
-  .hdr-meta { text-align: left; min-width: 0; flex: 1; }
-  .hdr-title { font-size: 12px; font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hdr-sub { font-size: 10.5px; color: #30D158; font-weight: 600; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hdr-sub.off { color: #8E8E93; }
-  .drop-box {
-    width: 100%; flex: 1; margin: 10px 0;
-    border: 1.5px dashed rgba(10,132,255,0.65);
-    border-radius: 14px;
-    background: rgba(10,132,255,0.08);
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    padding: 10px;
-    cursor: pointer;
-    transition: all 140ms ease;
+  .portal.drag .catch-zone { display: flex; }
+  .pulse-ring {
+    width: 28px; height: 28px; border-radius: 50%;
+    background: rgba(255,255,255,0.22);
+    display: flex; align-items: center; justify-content: center;
+    animation: pulseCatch 950ms ease-in-out infinite;
   }
-  .portal.over .drop-box {
-    border-color: #30D158;
-    background: rgba(48,209,88,0.16);
-    transform: scale(1.02);
+  @keyframes pulseCatch {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(255,255,255,0.45); }
+    50% { transform: scale(1.1); box-shadow: 0 0 0 8px rgba(255,255,255,0); }
   }
-  .drop-ico { font-size: 26px; margin-bottom: 4px; }
-  .drop-lbl { font-size: 12px; font-weight: 700; color: #FFFFFF; }
-  .drop-hint { font-size: 10.5px; color: #98989D; margin-top: 2px; }
-  .foot { display: flex; gap: 6px; width: 100%; }
-  .btn {
-    flex: 1; height: 28px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.12);
-    background: #1C1C1E; color: #F5F5F7; font-size: 11px; font-weight: 600; cursor: pointer;
+  .catch-lbl {
+    font-size: 9px; font-weight: 800; letter-spacing: 0.7px;
+    text-transform: uppercase; color: #FFFFFF;
   }
-  .btn:hover { background: #2C2C2E; }
-  .btn.pri { background: #0A84FF; border-color: #0A84FF; color: #fff; }
+
+  /* Caught / sent feedback pill */
+  .caught-pill {
+    display: none;
+    width: 100%; height: 100%;
+    padding: 0 12px;
+    align-items: center; justify-content: center; gap: 7px;
+    animation: catchPop 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .portal.caught .caught-pill { display: flex; }
+  @keyframes catchPop {
+    from { opacity: 0; transform: scale(0.86); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  .chk {
+    width: 20px; height: 20px; border-radius: 50%;
+    background: rgba(255,255,255,0.24);
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .caught-txt {
+    font-size: 11.5px; font-weight: 700; color: #FFFFFF;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 </style>
 </head>
 <body>
-  <div id="portal" class="portal">
-    <div class="strip" title="Drag files to screen edge to send via QuickDrop LAN">
-      <div id="beam" class="beam off"></div>
+  <div id="portal" class="portal off" title="Drag files to screen edge to send via QuickDrop LAN">
+    <div class="bar"><div class="bar-glow"></div></div>
+    <div class="catch-zone">
+      <div class="pulse-ring">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 19V5"></path><polyline points="5 12 12 5 19 12"></polyline>
+        </svg>
+      </div>
+      <div class="catch-lbl">Drop</div>
     </div>
-    <div class="card">
-      <div class="hdr">
-        <img src="/local/logo.png" alt="QD">
-        <div class="hdr-meta">
-          <div class="hdr-title">Edge Portal</div>
-          <div id="devSub" class="hdr-sub off" onclick="cycleDevice(event)" title="Click to switch target device">No device online</div>
-        </div>
+    <div class="caught-pill">
+      <div class="chk">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="20 6 9 17 4 12"></polyline>
+        </svg>
       </div>
-      <div class="drop-box" onclick="pickFiles()">
-        <div class="drop-ico" id="ico">&#8679;</div>
-        <div class="drop-lbl" id="lbl">Drop Files Here</div>
-        <div class="drop-hint" id="hint">Cross border to phone</div>
-      </div>
-      <div class="foot">
-        <button class="btn pri" onclick="pickFiles()">Browse</button>
-        <button class="btn" onclick="openHub()">Hub</button>
-      </div>
+      <div id="caughtTxt" class="caught-txt">Sent!</div>
     </div>
-    <input id="fi" type="file" multiple style="display:none">
   </div>
 <script>
 let targetId = '';
 let targetName = '';
 let onlineList = [];
-let expanded = false;
-let collapseTimer = null;
-let pickerOpen = false;
+let mode = 'idle'; // idle | hover | drag | caught
+let resetTimer = null;
 const portal = document.getElementById('portal');
 
-function setExpanded(next) {
-  if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
-  if (expanded === next) return;
-  expanded = next;
-  portal.classList.toggle('expanded', next);
+function setMode(next) {
+  if (mode === next) return;
+  mode = next;
+  portal.classList.toggle('drag', next === 'drag');
+  portal.classList.toggle('caught', next === 'caught');
   if (typeof window.qdEdgeState === 'function') window.qdEdgeState(next);
-  if (next) loadTargets();
 }
 
-function scheduleCollapse() {
-  if (pickerOpen) return;
-  if (collapseTimer) clearTimeout(collapseTimer);
-  collapseTimer = setTimeout(() => { if (!pickerOpen) setExpanded(false); }, 450);
+function scheduleIdle(ms) {
+  if (resetTimer) clearTimeout(resetTimer);
+  resetTimer = setTimeout(() => setMode('idle'), ms);
 }
 
-portal.addEventListener('mouseenter', () => setExpanded(true));
-portal.addEventListener('mouseleave', () => scheduleCollapse());
+portal.addEventListener('mouseenter', () => {
+  if (mode === 'idle') {
+    setMode('hover');
+    loadTargets();
+  }
+});
+portal.addEventListener('mouseleave', () => {
+  if (mode === 'hover' || mode === 'drag') scheduleIdle(180);
+});
 
 async function loadTargets() {
   try {
     const r = await fetch('/local/api/state');
     const d = await r.json();
     onlineList = (d.devices || []).filter(x => x.online);
-    const beam = document.getElementById('beam');
-    const sub = document.getElementById('devSub');
     if (onlineList.length > 0) {
-      if (targetId !== '__ALL__' && !onlineList.some(x => x.id === targetId)) {
-        targetId = onlineList[0].id;
-      }
-      targetName = targetId === '__ALL__'
-        ? ('All Online (' + onlineList.length + ')')
-        : (onlineList.find(x => x.id === targetId) || onlineList[0]).name;
-      beam.classList.remove('off');
-      sub.classList.remove('off');
-      sub.textContent = targetName + (onlineList.length > 1 ? ' ▾' : '');
-      document.getElementById('hint').textContent = 'Drop to send to ' + targetName;
+      if (!onlineList.some(x => x.id === targetId)) targetId = onlineList[0].id;
+      targetName = (onlineList.find(x => x.id === targetId) || onlineList[0]).name;
+      portal.classList.remove('off');
     } else {
       targetId = '';
       targetName = '';
-      beam.classList.add('off');
-      sub.classList.add('off');
-      sub.textContent = 'No device online';
-      document.getElementById('hint').textContent = 'Connect phone on Wi-Fi';
+      portal.classList.add('off');
     }
   } catch (e) {}
 }
 
-function cycleDevice(e) {
-  if (e) e.stopPropagation();
-  if (onlineList.length <= 1) return;
-  const ids = onlineList.map(x => x.id).concat(['__ALL__']);
-  const idx = ids.indexOf(targetId);
-  targetId = ids[(idx + 1) % ids.length];
-  loadTargets();
-}
-
-function pickFiles() {
-  pickerOpen = true;
-  document.getElementById('fi').click();
-}
-
-document.getElementById('fi').addEventListener('change', (e) => {
-  pickerOpen = false;
-  if (e.target.files && e.target.files.length) uploadFiles(e.target.files);
-  e.target.value = '';
-});
-
 async function uploadFiles(fileList) {
+  if (!targetId) await loadTargets();
+  if (resetTimer) clearTimeout(resetTimer);
   if (!targetId) {
-    await loadTargets();
-    if (!targetId) {
-      document.getElementById('lbl').textContent = 'No Device Online';
-      return;
-    }
+    document.getElementById('caughtTxt').textContent = 'No device online';
+    setMode('caught');
+    scheduleIdle(1400);
+    return;
   }
   const fd = new FormData();
   fd.append('device_id', targetId);
   for (const f of fileList) fd.append('files', f, f.name);
-  document.getElementById('lbl').textContent = 'Sending ' + fileList.length + '...';
+  document.getElementById('caughtTxt').textContent = 'Sending...';
+  setMode('caught');
   try {
     const r = await fetch('/local/api/send-uploaded', { method: 'POST', body: fd });
-    const d = await r.json();
     if (r.ok) {
-      document.getElementById('lbl').textContent = 'Sent to ' + targetName + '!';
-      setTimeout(() => {
-        document.getElementById('lbl').textContent = 'Drop Files Here';
-        scheduleCollapse();
-      }, 1500);
+      document.getElementById('caughtTxt').textContent = 'Sent to ' + targetName;
     } else {
-      document.getElementById('lbl').textContent = d.error || 'Send Failed';
+      document.getElementById('caughtTxt').textContent = 'Send failed';
     }
   } catch (err) {
-    document.getElementById('lbl').textContent = 'Transfer Error';
+    document.getElementById('caughtTxt').textContent = 'Transfer error';
   }
+  scheduleIdle(1400);
 }
 
-async function openHub() {
-  try { await fetch('/local/api/open-hub', { method: 'POST' }); } catch (e) {}
-}
-
-portal.addEventListener('dragenter', (e) => { e.preventDefault(); setExpanded(true); portal.classList.add('over'); });
-portal.addEventListener('dragover', (e) => { e.preventDefault(); setExpanded(true); portal.classList.add('over'); });
+portal.addEventListener('dragenter', (e) => {
+  e.preventDefault();
+  if (resetTimer) clearTimeout(resetTimer);
+  setMode('drag');
+});
+portal.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  if (resetTimer) clearTimeout(resetTimer);
+  setMode('drag');
+});
 portal.addEventListener('dragleave', (e) => {
-  if (!portal.contains(e.relatedTarget)) { portal.classList.remove('over'); scheduleCollapse(); }
+  if (!portal.contains(e.relatedTarget) && mode === 'drag') scheduleIdle(160);
 });
 portal.addEventListener('drop', (e) => {
   e.preventDefault();
-  portal.classList.remove('over');
   if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
     uploadFiles(e.dataTransfer.files);
+  } else {
+    setMode('idle');
   }
 });
 
@@ -4296,9 +4296,25 @@ async function copyImg() {
   }
 }
 
+function connectLiveWS() {
+  try {
+    const ws = new WebSocket('ws://' + location.host + '/ws');
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg && msg.status === 'completed') loadItem();
+      } catch (e) {}
+    };
+    ws.onclose = () => setTimeout(connectLiveWS, 1500);
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) loadItem();
+});
+window.addEventListener('focus', loadItem);
 loadItem();
+connectLiveWS();
 setInterval(loadItem, 900);
-resetAutoClose();
 </script>
 </body>
 </html>`

@@ -17,7 +17,7 @@ import (
 )
 
 // AppVersion is injected during GitHub Actions build via -ldflags.
-var AppVersion = "v1.6.2"
+var AppVersion = "v1.6.4"
 var AppRepo = ""
 
 func main() {
@@ -101,12 +101,19 @@ func main() {
 		}(coldStartPaths)
 	}
 
-	// Show sleek borderless startup splash card, then settle silently into system tray with notification
+	// Show sleek borderless startup splash card, notify tray, then silently pre-warm Hub & Receive Preview (0ms first open, zero flash)
 	go func() {
 		time.Sleep(220 * time.Millisecond)
 		platform.ShowStartupSplash(c.Port)
 		time.Sleep(2350 * time.Millisecond)
 		platform.ShowNotification("QuickDrop LAN is Running", "Minimized to the system tray. Click the QuickDrop icon anytime to open.")
+		time.Sleep(350 * time.Millisecond)
+		cur := cfg.Get()
+		platform.PrewarmHubWindow(cur.Port)
+		if cur.ReceivePopupCard {
+			time.Sleep(450 * time.Millisecond)
+			platform.PrewarmReceivePreview(cur.Port, cur.EdgePortalSide)
+		}
 	}()
 
 	appTray := tray.New(cfg, srv, func() {

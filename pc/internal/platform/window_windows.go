@@ -44,11 +44,13 @@ var (
 
 const (
 	swHide             = 0
+	swShowNoActivate   = 4
 	swShow             = 5
 	swRestore          = 9
 	swpNoSize          = 0x0001
 	swpNoMove          = 0x0002
 	swpShowWindow      = 0x0040
+	swpHideWindow      = 0x0080
 	wmClose            = 0x0010
 	wmNCLButtonDown    = 0x00A1
 	htCaption          = 2
@@ -249,8 +251,8 @@ func OpenEdgePortal(port int, side string) {
 		"--ui-window",
 		"--url", url,
 		"--title", "QuickDrop Edge Portal",
-		"--w", "10",
-		"--h", "170",
+		"--w", "5",
+		"--h", "72",
 		"--fixed", "1",
 		"--topmost", "1",
 		"--keepalive", "0",
@@ -270,8 +272,35 @@ func ToggleEdgePortal(port int, side string) bool {
 	return true
 }
 
-// ShowReceivePreview opens (or reuses) a single frameless floating preview card at the screen edge.
-// Rapid multi-file drops reuse the existing window which live-polls /local/api/last-received.
+// PrewarmReceivePreview starts the frameless Receive Preview card silently hidden so incoming files pop in 0ms.
+func PrewarmReceivePreview(port int, side string) {
+	if side != "left" {
+		side = "right"
+	}
+	if findWindowByTitle("QuickDrop Receive Preview") != 0 {
+		return
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/local/preview?side=%s", port, side)
+	cmd := exec.Command(exePath,
+		"--ui-window",
+		"--url", url,
+		"--title", "QuickDrop Receive Preview",
+		"--w", "276",
+		"--h", "292",
+		"--fixed", "1",
+		"--topmost", "1",
+		"--keepalive", "1",
+		"--hidden", "1",
+		"--preview", side,
+	)
+	_ = cmd.Start()
+}
+
+// ShowReceivePreview instantly wakes the pre-warmed floating preview card (0ms) or spawns it if not warm yet.
 func ShowReceivePreview(port int, side string) {
 	if side != "left" {
 		side = "right"
@@ -280,11 +309,10 @@ func ShowReceivePreview(port int, side string) {
 	defer previewMu.Unlock()
 
 	if hwnd := findWindowByTitle("QuickDrop Receive Preview"); hwnd != 0 {
-		vis, _, _ := procIsWindowVisible.Call(hwnd)
-		if vis != 0 {
-			lastPreviewAt = time.Now()
-			return
-		}
+		lastPreviewAt = time.Now()
+		positionReceivePreview(hwnd, side, 276, 292, 20, true)
+		procShowWindow.Call(hwnd, swShowNoActivate)
+		return
 	}
 	if time.Since(lastPreviewAt) < 500*time.Millisecond {
 		return
@@ -304,7 +332,7 @@ func ShowReceivePreview(port int, side string) {
 		"--h", "292",
 		"--fixed", "1",
 		"--topmost", "1",
-		"--keepalive", "0",
+		"--keepalive", "1",
 		"--hidden", "0",
 		"--preview", side,
 	)
@@ -398,7 +426,9 @@ func RunNativeWindowFromArgs(args []string) {
 		"--disable-background-networking --disable-default-apps --disable-extensions --disable-sync --disable-component-update --no-first-run")
 
 	dark := IsWindowsDarkMode()
-	if *pill == 1 || *edge != "" || *preview != "" {
+	if *edge != "" {
+		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF007AFF")
+	} else if *pill == 1 || *preview != "" {
 		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF0A0A0C")
 	} else if dark {
 		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF1C1C1E")
@@ -413,16 +443,26 @@ func RunNativeWindowFromArgs(args []string) {
 	dataDir := filepath.Join(localAppData, "QuickDropLAN", "WebView2")
 	_ = os.MkdirAll(dataDir, 0o755)
 
+	initW := uint(*width)
+	initH := uint(*height)
+	initCenter := true
+	if *hidden == 1 {
+		// Prevent any visible blank window flash during silent background pre-warm
+		initW = 1
+		initH = 1
+		initCenter = false
+	}
+
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
 		AutoFocus: *hidden == 0,
 		DataPath:  dataDir,
 		WindowOptions: webview2.WindowOptions{
 			Title:  *title,
-			Width:  uint(*width),
-			Height: uint(*height),
+			Width:  initW,
+			Height: initH,
 			IconId: 1,
-			Center: true,
+			Center: initCenter,
 		},
 	})
 	if w == nil {
@@ -435,6 +475,9 @@ func RunNativeWindowFromArgs(args []string) {
 
 	hwnd := uintptr(w.Window())
 	if hwnd != 0 {
+		if *hidden == 1 {
+			procShowWindow.Call(hwnd, swHide)
+		}
 		if *pill == 1 {
 			applyTopNotchPillStyle(hwnd)
 			positionDynamicPill(hwnd, 160, 16, 10)
@@ -443,12 +486,15 @@ func RunNativeWindowFromArgs(args []string) {
 			positionCenteredSplash(hwnd, *width, *height, 20)
 		} else if *edge != "" {
 			applyTopNotchPillStyle(hwnd)
-			positionEdgePortal(hwnd, *edge, 10, 170, 8)
+			positionEdgePortal(hwnd, *edge, 5, 72, 4)
 		} else if *preview != "" {
 			applyTopNotchPillStyle(hwnd)
-			positionReceivePreview(hwnd, *preview, *width, *height, 20)
+			positionReceivePreview(hwnd, *preview, *width, *height, 20, *hidden == 0)
 		} else {
 			applyNativeWindowChrome(hwnd, dark, *topmost == 1)
+			if *hidden == 1 {
+				positionCenteredHidden(hwnd, *width, *height)
+			}
 		}
 		if *keepalive == 1 {
 			cb := syscall.NewCallback(keepaliveWndProc)
@@ -460,7 +506,7 @@ func RunNativeWindowFromArgs(args []string) {
 		}
 	}
 
-	if *pill != 1 && *splash != 1 && *edge == "" && *preview == "" {
+	if *pill != 1 && *splash != 1 && *edge == "" && *preview == "" && *hidden == 0 {
 		hint := webview2.HintNone
 		if *fixed == 1 {
 			hint = webview2.HintFixed
@@ -490,20 +536,38 @@ func RunNativeWindowFromArgs(args []string) {
 			w.Terminate()
 		})
 	})
-	_ = w.Bind("qdClosePreview", func() {
+	_ = w.Bind("qdCloseWindow", func() {
 		w.Dispatch(func() {
-			w.Terminate()
+			if *keepalive == 1 && hwnd != 0 {
+				procShowWindow.Call(hwnd, swHide)
+			} else {
+				w.Terminate()
+			}
 		})
 	})
-	_ = w.Bind("qdEdgeState", func(expanded bool) {
+	_ = w.Bind("qdClosePreview", func() {
+		w.Dispatch(func() {
+			if *keepalive == 1 && hwnd != 0 {
+				procShowWindow.Call(hwnd, swHide)
+			} else {
+				w.Terminate()
+			}
+		})
+	})
+	_ = w.Bind("qdEdgeState", func(state string) {
 		if hwnd == 0 || *edge == "" {
 			return
 		}
 		w.Dispatch(func() {
-			if expanded {
-				positionEdgePortal(hwnd, *edge, 232, 238, 18)
-			} else {
-				positionEdgePortal(hwnd, *edge, 10, 170, 8)
+			switch state {
+			case "drag":
+				positionEdgePortal(hwnd, *edge, 48, 116, 18)
+			case "caught":
+				positionEdgePortal(hwnd, *edge, 156, 46, 16)
+			case "hover":
+				positionEdgePortal(hwnd, *edge, 10, 82, 6)
+			default:
+				positionEdgePortal(hwnd, *edge, 5, 72, 4)
 			}
 		})
 	})
@@ -625,7 +689,32 @@ func positionEdgePortal(hwnd uintptr, side string, logicalW, logicalH, logicalRa
 	}
 }
 
-func positionReceivePreview(hwnd uintptr, side string, logicalW, logicalH, logicalRadius int) {
+func positionCenteredHidden(hwnd uintptr, logicalW, logicalH int) {
+	dpi := uintptr(96)
+	if procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d >= 96 && d <= 384 {
+			dpi = d
+		}
+	}
+	scale := func(v int) int {
+		return int((int64(v)*int64(dpi) + 48) / 96)
+	}
+	w := scale(logicalW)
+	h := scale(logicalH)
+	screenW, _, _ := procGetSystemMetrics.Call(smCxScreen)
+	screenH, _, _ := procGetSystemMetrics.Call(smCyScreen)
+	x := (int(screenW) - w) / 2
+	y := (int(screenH) - h) / 2
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpHideWindow)
+}
+
+func positionReceivePreview(hwnd uintptr, side string, logicalW, logicalH, logicalRadius int, show bool) {
 	dpi := uintptr(96)
 	if procGetDpiForWindow.Find() == nil {
 		if d, _, _ := procGetDpiForWindow.Call(hwnd); d >= 96 && d <= 384 {
@@ -655,7 +744,11 @@ func positionReceivePreview(hwnd uintptr, side string, logicalW, logicalH, logic
 	cornerPref := int32(dwmwcpRound)
 	procDwmSetWindowAttr.Call(hwnd, dwmwaCornerPref, uintptr(unsafe.Pointer(&cornerPref)), unsafe.Sizeof(cornerPref))
 	hwndTopmost := ^uintptr(0)
-	procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
+	flags := uintptr(swpNoActivate | swpHideWindow)
+	if show {
+		flags = uintptr(swpNoActivate | swpShowWindow)
+	}
+	procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), flags)
 	rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(r*2), uintptr(r*2))
 	if rgn != 0 {
 		procSetWindowRgn.Call(hwnd, rgn, 1)

@@ -99,6 +99,8 @@ func CloseEdgePortal() {}
 
 func ToggleEdgePortal(port int, side string) bool { return false }
 
+func PrewarmReceivePreview(port int, side string) {}
+
 func ShowReceivePreview(port int, side string) {}
 
 func HideCmdWindow(cmd *exec.Cmd) {}

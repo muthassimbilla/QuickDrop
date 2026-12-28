@@ -350,9 +350,9 @@ class _ShelfScreenState extends State<ShelfScreen> {
     return Positioned(
       left: isLeft ? 0 : null,
       right: isLeft ? null : 0,
-      top: 90,
-      bottom: 110,
-      width: _isDragging ? (hovered ? 76 : 44) : 14,
+      top: 110,
+      bottom: 130,
+      width: _isDragging ? (hovered ? 56 : 34) : 10,
       child: DragTarget<List<FileSystemEntity>>(
         onWillAcceptWithDetails: (_) {
           if (_hoveredEdge != edgeKey) {
@@ -384,55 +384,30 @@ class _ShelfScreenState extends State<ShelfScreen> {
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 160),
                 curve: Curves.easeOutCubic,
-                width: !_isDragging ? 4 : (active ? 68 : 26),
-                height: !_isDragging ? 86 : (active ? 220 : 165),
+                width: !_isDragging ? 3 : (active ? 42 : 12),
+                height: !_isDragging ? 46 : (active ? 108 : 86),
                 decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: active
-                        ? [const Color(0xFF0A84FF), const Color(0xFF30D158)]
-                        : [
-                            cs.primary.withValues(alpha: _isDragging ? 0.85 : 0.25),
-                            cs.secondary.withValues(alpha: _isDragging ? 0.85 : 0.25),
-                          ],
-                  ),
+                  color: cs.primary.withValues(alpha: !_isDragging ? 0.5 : (active ? 1.0 : 0.85)),
                   borderRadius: isLeft
-                      ? const BorderRadius.horizontal(right: Radius.circular(22))
-                      : const BorderRadius.horizontal(left: Radius.circular(22)),
+                      ? BorderRadius.horizontal(right: Radius.circular(active ? 18 : 6))
+                      : BorderRadius.horizontal(left: Radius.circular(active ? 18 : 6)),
                   boxShadow: _isDragging
                       ? [
                           BoxShadow(
-                            color: (active ? const Color(0xFF30D158) : cs.primary)
-                                .withValues(alpha: active ? 0.55 : 0.35),
-                            blurRadius: active ? 22 : 12,
-                            spreadRadius: active ? 2 : 0,
+                            color: cs.primary.withValues(alpha: active ? 0.5 : 0.28),
+                            blurRadius: active ? 18 : 8,
+                            spreadRadius: active ? 1 : 0,
                           ),
                         ]
                       : null,
                 ),
-                child: _isDragging
-                    ? Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            isLeft ? Icons.west_rounded : Icons.east_rounded,
-                            color: Colors.white,
-                            size: active ? 26 : 16,
-                          ),
-                          if (active) ...[
-                            const SizedBox(height: 6),
-                            const Text(
-                              'DROP',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 11,
-                                letterSpacing: 1.0,
-                              ),
-                            ),
-                          ],
-                        ],
+                child: active
+                    ? Center(
+                        child: Icon(
+                          isLeft ? Icons.west_rounded : Icons.east_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
                       )
                     : null,
               ),
@@ -457,8 +432,8 @@ class _ShelfScreenState extends State<ShelfScreen> {
             color: const Color(0xFF1C1C1E),
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: _hoveredEdge != null ? const Color(0xFF30D158) : const Color(0xFF0A84FF),
-              width: 2.5,
+              color: Theme.of(context).colorScheme.primary,
+              width: 2.2,
             ),
             boxShadow: [
               BoxShadow(
