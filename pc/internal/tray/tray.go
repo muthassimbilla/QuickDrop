@@ -35,6 +35,16 @@ func setBubbleMenuLabel(item *systray.MenuItem, open bool) {
 	}
 }
 
+func setEdgeMenuLabel(item *systray.MenuItem, open bool) {
+	if open {
+		item.SetTitle("Hide Screen-Edge Drop Portal")
+		item.SetTooltip("Hide the borderless screen-edge drop bar")
+	} else {
+		item.SetTitle("Show Screen-Edge Drop Portal")
+		item.SetTooltip("Dock borderless drag-and-drop bar at screen edge")
+	}
+}
+
 func (a *App) onReady() {
 	systray.SetIcon(IconBytes)
 	systray.SetTitle("QuickDrop")
@@ -42,6 +52,7 @@ func (a *App) onReady() {
 
 	mHub := systray.AddMenuItem("Open QuickDrop Hub", "Open QuickDrop Send, Transfers & Clipboard Hub")
 	mQR := systray.AddMenuItem("Show QR Code", "Scan from your phone to pair instantly")
+	mEdge := systray.AddMenuItem("Show Screen-Edge Drop Portal", "Dock borderless drag-and-drop bar at screen edge")
 	mBubble := systray.AddMenuItem("Show Floating Drop Bubble", "Open mini desktop drop target")
 	mOpenFolder := systray.AddMenuItem("Open Received Folder", "Open the QuickDrop downloads directory")
 	mSettings := systray.AddMenuItem("Settings...", "Configure device name, permissions & preferences")
@@ -60,17 +71,34 @@ func (a *App) onReady() {
 			}
 		}(c.Port)
 	}
+	edgeVisible := false
+	if c.EdgePortal {
+		edgeVisible = true
+		setEdgeMenuLabel(mEdge, true)
+		go func(port int, side string) {
+			time.Sleep(900 * time.Millisecond)
+			if !platform.IsEdgePortalOpen() {
+				platform.OpenEdgePortal(port, side)
+			}
+		}(c.Port, c.EdgePortalSide)
+	}
 
-	// Keep tray label smartly synced even if user closes bubble with X or toggles it from Hub
+	// Keep tray labels smartly synced with live windows
 	go func() {
 		ticker := time.NewTicker(1200 * time.Millisecond)
 		defer ticker.Stop()
-		last := bubbleVisible
+		lastBubble := bubbleVisible
+		lastEdge := edgeVisible
 		for range ticker.C {
-			cur := platform.IsBubbleOpen()
-			if cur != last {
-				last = cur
-				setBubbleMenuLabel(mBubble, cur)
+			curB := platform.IsBubbleOpen()
+			if curB != lastBubble {
+				lastBubble = curB
+				setBubbleMenuLabel(mBubble, curB)
+			}
+			curE := platform.IsEdgePortalOpen()
+			if curE != lastEdge {
+				lastEdge = curE
+				setEdgeMenuLabel(mEdge, curE)
 			}
 		}
 	}()
@@ -86,6 +114,14 @@ func (a *App) onReady() {
 			case <-mQR.ClickedCh:
 				port := a.cfg.Get().Port
 				_ = platform.OpenCompactPopup(fmt.Sprintf("http://127.0.0.1:%d/local/qr", port), 320, 410)
+
+			case <-mEdge.ClickedCh:
+				curCfg := a.cfg.Get()
+				nowOpen := platform.ToggleEdgePortal(curCfg.Port, curCfg.EdgePortalSide)
+				_ = a.cfg.Update(func(cfg *config.Settings) {
+					cfg.EdgePortal = nowOpen
+				})
+				setEdgeMenuLabel(mEdge, nowOpen)
 
 			case <-mBubble.ClickedCh:
 				port := a.cfg.Get().Port

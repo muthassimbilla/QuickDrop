@@ -91,4 +91,14 @@ func IsBubbleOpen() bool { return false }
 
 func ToggleBubble(port int) bool { return false }
 
+func IsEdgePortalOpen() bool { return false }
+
+func OpenEdgePortal(port int, side string) {}
+
+func CloseEdgePortal() {}
+
+func ToggleEdgePortal(port int, side string) bool { return false }
+
+func ShowReceivePreview(port int, side string) {}
+
 func HideCmdWindow(cmd *exec.Cmd) {}

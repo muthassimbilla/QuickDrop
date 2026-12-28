@@ -127,6 +127,7 @@ class AppSettings {
   bool autoSyncClipboard;
   String duplicatePolicy; // "auto_rename", "overwrite", "skip"
   String themeMode; // "system", "light", "dark"
+  String edgeShareSide; // "both", "left", "right"
 
   AppSettings({
     required this.deviceId,
@@ -138,10 +139,11 @@ class AppSettings {
     this.confirmBeforeClipboardSend = true,
     this.autoOpenLinks = true,
     this.saveClipboardHistory = true,
-    this.backgroundReceiverService = true,
+    this.backgroundReceiverService = false,
     this.autoSyncClipboard = false,
     this.duplicatePolicy = 'auto_rename',
     this.themeMode = 'system',
+    this.edgeShareSide = 'both',
   });
 
   Map<String, dynamic> toJson() => {
@@ -158,6 +160,7 @@ class AppSettings {
         'auto_sync_clipboard': autoSyncClipboard,
         'duplicate_policy': duplicatePolicy,
         'theme_mode': themeMode,
+        'edge_share_side': edgeShareSide,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
@@ -170,10 +173,11 @@ class AppSettings {
         confirmBeforeClipboardSend: j['confirm_before_clipboard_send'] ?? true,
         autoOpenLinks: j['auto_open_links'] ?? true,
         saveClipboardHistory: j['save_clipboard_history'] ?? true,
-        backgroundReceiverService: j['background_receiver_service'] ?? true,
+        backgroundReceiverService: j['background_receiver_service'] ?? false,
         autoSyncClipboard: j['auto_sync_clipboard'] ?? false,
         duplicatePolicy: j['duplicate_policy'] ?? 'auto_rename',
         themeMode: j['theme_mode'] ?? 'system',
+        edgeShareSide: j['edge_share_side'] ?? 'both',
       );
 }
 

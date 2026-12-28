@@ -39,6 +39,11 @@ class DeviceStore extends ChangeNotifier {
         settings.deviceName = nativeName;
         updated = true;
       }
+      if (_prefs!.getBool('migrated_bg_notif_v160') != true) {
+        settings.backgroundReceiverService = false;
+        await _prefs!.setBool('migrated_bg_notif_v160', true);
+        updated = true;
+      }
       if (updated) await saveSettings();
     } else {
       final rnd = Random.secure();

@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/jchv/go-webview2"
@@ -74,6 +76,10 @@ const (
 )
 
 var origWndProc uintptr
+var (
+	previewMu     sync.Mutex
+	lastPreviewAt time.Time
+)
 
 const nativeLockdownJS = `
 (function() {
@@ -210,13 +216,110 @@ func ToggleBubble(port int) bool {
 	return true
 }
 
-// CloseWarmHubWindow cleanly terminates the hidden warm Hub window when exiting QuickDrop from the tray.
+// IsEdgePortalOpen returns true when the Screen-Edge Drop Portal window exists and is visible.
+func IsEdgePortalOpen() bool {
+	hwnd := findWindowByTitle("QuickDrop Edge Portal")
+	if hwnd == 0 {
+		return false
+	}
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	return vis != 0
+}
+
+// CloseEdgePortal closes the Screen-Edge Drop Portal if open.
+func CloseEdgePortal() {
+	if hwnd := findWindowByTitle("QuickDrop Edge Portal"); hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmAppForceClose, 0, 0)
+		procPostMessageW.Call(hwnd, wmClose, 0, 0)
+	}
+}
+
+// OpenEdgePortal launches the frameless Screen-Edge Drop Portal docked to the left or right screen border.
+func OpenEdgePortal(port int, side string) {
+	if side != "left" {
+		side = "right"
+	}
+	CloseEdgePortal()
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/local/edge?side=%s", port, side)
+	cmd := exec.Command(exePath,
+		"--ui-window",
+		"--url", url,
+		"--title", "QuickDrop Edge Portal",
+		"--w", "10",
+		"--h", "170",
+		"--fixed", "1",
+		"--topmost", "1",
+		"--keepalive", "0",
+		"--hidden", "0",
+		"--edge", side,
+	)
+	_ = cmd.Start()
+}
+
+// ToggleEdgePortal toggles the Screen-Edge Drop Portal and returns its new state.
+func ToggleEdgePortal(port int, side string) bool {
+	if IsEdgePortalOpen() {
+		CloseEdgePortal()
+		return false
+	}
+	OpenEdgePortal(port, side)
+	return true
+}
+
+// ShowReceivePreview opens (or reuses) a single frameless floating preview card at the screen edge.
+// Rapid multi-file drops reuse the existing window which live-polls /local/api/last-received.
+func ShowReceivePreview(port int, side string) {
+	if side != "left" {
+		side = "right"
+	}
+	previewMu.Lock()
+	defer previewMu.Unlock()
+
+	if hwnd := findWindowByTitle("QuickDrop Receive Preview"); hwnd != 0 {
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis != 0 {
+			lastPreviewAt = time.Now()
+			return
+		}
+	}
+	if time.Since(lastPreviewAt) < 500*time.Millisecond {
+		return
+	}
+	lastPreviewAt = time.Now()
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/local/preview?side=%s", port, side)
+	cmd := exec.Command(exePath,
+		"--ui-window",
+		"--url", url,
+		"--title", "QuickDrop Receive Preview",
+		"--w", "276",
+		"--h", "292",
+		"--fixed", "1",
+		"--topmost", "1",
+		"--keepalive", "0",
+		"--hidden", "0",
+		"--preview", side,
+	)
+	_ = cmd.Start()
+}
+
+// CloseWarmHubWindow cleanly terminates all QuickDrop windows when exiting from the tray.
 func CloseWarmHubWindow() {
 	for _, title := range []string{
 		"QuickDrop LAN",
 		"Pair Device — QuickDrop LAN",
 		"Incoming Transfer — QuickDrop LAN",
 		"QuickDrop Drop Bubble",
+		"QuickDrop Edge Portal",
+		"QuickDrop Receive Preview",
 		"QuickDrop OTP",
 	} {
 		if hwnd := findWindowByTitle(title); hwnd != 0 {
@@ -282,6 +385,8 @@ func RunNativeWindowFromArgs(args []string) {
 	hidden := fs.Int("hidden", 0, "Start hidden for 0ms pre-warm")
 	pill := fs.Int("pill", 0, "Frameless top-center Dynamic Island pill")
 	splash := fs.Int("splash", 0, "Frameless centered startup splash card")
+	edge := fs.String("edge", "", "Frameless screen-edge drop portal (left/right)")
+	preview := fs.String("preview", "", "Frameless floating receive preview card (left/right)")
 	_ = fs.Parse(args)
 
 	if *urlStr == "" {
@@ -293,7 +398,7 @@ func RunNativeWindowFromArgs(args []string) {
 		"--disable-background-networking --disable-default-apps --disable-extensions --disable-sync --disable-component-update --no-first-run")
 
 	dark := IsWindowsDarkMode()
-	if *pill == 1 {
+	if *pill == 1 || *edge != "" || *preview != "" {
 		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF0A0A0C")
 	} else if dark {
 		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF1C1C1E")
@@ -336,6 +441,12 @@ func RunNativeWindowFromArgs(args []string) {
 		} else if *splash == 1 {
 			applyTopNotchPillStyle(hwnd)
 			positionCenteredSplash(hwnd, *width, *height, 20)
+		} else if *edge != "" {
+			applyTopNotchPillStyle(hwnd)
+			positionEdgePortal(hwnd, *edge, 10, 170, 8)
+		} else if *preview != "" {
+			applyTopNotchPillStyle(hwnd)
+			positionReceivePreview(hwnd, *preview, *width, *height, 20)
 		} else {
 			applyNativeWindowChrome(hwnd, dark, *topmost == 1)
 		}
@@ -349,7 +460,7 @@ func RunNativeWindowFromArgs(args []string) {
 		}
 	}
 
-	if *pill != 1 && *splash != 1 {
+	if *pill != 1 && *splash != 1 && *edge == "" && *preview == "" {
 		hint := webview2.HintNone
 		if *fixed == 1 {
 			hint = webview2.HintFixed
@@ -377,6 +488,23 @@ func RunNativeWindowFromArgs(args []string) {
 	_ = w.Bind("qdCloseSplash", func() {
 		w.Dispatch(func() {
 			w.Terminate()
+		})
+	})
+	_ = w.Bind("qdClosePreview", func() {
+		w.Dispatch(func() {
+			w.Terminate()
+		})
+	})
+	_ = w.Bind("qdEdgeState", func(expanded bool) {
+		if hwnd == 0 || *edge == "" {
+			return
+		}
+		w.Dispatch(func() {
+			if expanded {
+				positionEdgePortal(hwnd, *edge, 232, 238, 18)
+			} else {
+				positionEdgePortal(hwnd, *edge, 10, 170, 8)
+			}
 		})
 	})
 	w.Init(nativeLockdownJS)
@@ -444,6 +572,83 @@ func positionCenteredSplash(hwnd uintptr, logicalW, logicalH, logicalRadius int)
 	if x < 0 {
 		x = 0
 	}
+	if y < 0 {
+		y = 0
+	}
+	cornerPref := int32(dwmwcpRound)
+	procDwmSetWindowAttr.Call(hwnd, dwmwaCornerPref, uintptr(unsafe.Pointer(&cornerPref)), unsafe.Sizeof(cornerPref))
+	hwndTopmost := ^uintptr(0)
+	procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
+	rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(r*2), uintptr(r*2))
+	if rgn != 0 {
+		procSetWindowRgn.Call(hwnd, rgn, 1)
+	}
+}
+
+func positionEdgePortal(hwnd uintptr, side string, logicalW, logicalH, logicalRadius int) {
+	dpi := uintptr(96)
+	if procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d >= 96 && d <= 384 {
+			dpi = d
+		}
+	}
+	scale := func(v int) int {
+		return int((int64(v)*int64(dpi) + 48) / 96)
+	}
+	w := scale(logicalW)
+	h := scale(logicalH)
+	r := scale(logicalRadius)
+	screenW, _, _ := procGetSystemMetrics.Call(smCxScreen)
+	screenH, _, _ := procGetSystemMetrics.Call(smCyScreen)
+	x := int(screenW) - w
+	if side == "left" {
+		x = 0
+	}
+	if x < 0 {
+		x = 0
+	}
+	y := (int(screenH) - h) / 2
+	if y < 0 {
+		y = 0
+	}
+	hwndTopmost := ^uintptr(0)
+	procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
+	// Flush on outer screen border, rounded on inner edge
+	var rgn uintptr
+	if side == "left" {
+		rgn, _, _ = procCreateRoundRectRgn.Call(uintptr(int32(-r)), 0, uintptr(w+1), uintptr(h+1), uintptr(r*2), uintptr(r*2))
+	} else {
+		rgn, _, _ = procCreateRoundRectRgn.Call(0, 0, uintptr(w+r+1), uintptr(h+1), uintptr(r*2), uintptr(r*2))
+	}
+	if rgn != 0 {
+		procSetWindowRgn.Call(hwnd, rgn, 1)
+	}
+}
+
+func positionReceivePreview(hwnd uintptr, side string, logicalW, logicalH, logicalRadius int) {
+	dpi := uintptr(96)
+	if procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d >= 96 && d <= 384 {
+			dpi = d
+		}
+	}
+	scale := func(v int) int {
+		return int((int64(v)*int64(dpi) + 48) / 96)
+	}
+	w := scale(logicalW)
+	h := scale(logicalH)
+	r := scale(logicalRadius)
+	pad := scale(18)
+	screenW, _, _ := procGetSystemMetrics.Call(smCxScreen)
+	screenH, _, _ := procGetSystemMetrics.Call(smCyScreen)
+	x := int(screenW) - w - pad
+	if side == "left" {
+		x = pad
+	}
+	if x < 0 {
+		x = 0
+	}
+	y := (int(screenH) - h) / 2
 	if y < 0 {
 		y = 0
 	}

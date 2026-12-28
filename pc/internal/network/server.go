@@ -74,6 +74,19 @@ type Server struct {
 	approvalMu     sync.Mutex
 	approvals      map[string]*PendingApproval
 	batchDecisions map[string]*batchApprovalState
+
+	lastRecvMu sync.RWMutex
+	lastRecv   *LastReceivedItem
+}
+
+type LastReceivedItem struct {
+	ID         string `json:"id"`
+	FileName   string `json:"file_name"`
+	FinalPath  string `json:"final_path"`
+	DeviceName string `json:"device_name"`
+	Size       int64  `json:"size"`
+	IsImage    bool   `json:"is_image"`
+	Timestamp  string `json:"timestamp"`
 }
 
 var upgrader = websocket.Upgrader{
@@ -100,11 +113,33 @@ func NewServer(cfg *config.Store, resumer *storage.ResumeManager, disc *Discover
 func loopbackGuardMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/local/") {
-			host := stripHostPort(r.RemoteAddr)
-			ip := net.ParseIP(host)
+			remoteHost := stripHostPort(r.RemoteAddr)
+			ip := net.ParseIP(remoteHost)
 			if ip == nil || !ip.IsLoopback() {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Local dashboard access restricted to localhost."})
 				return
+			}
+			// DNS-Rebinding protection: Host header must be loopback/localhost
+			reqHost := strings.ToLower(stripHostPort(r.Host))
+			if reqHost != "" && reqHost != "127.0.0.1" && reqHost != "localhost" && reqHost != "::1" {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Invalid Host header for local endpoint."})
+				return
+			}
+			// CSRF protection: block cross-origin browser requests to local APIs
+			if origin := strings.TrimSpace(strings.ToLower(r.Header.Get("Origin"))); origin != "" {
+				if !strings.HasPrefix(origin, "http://127.0.0.1:") &&
+					!strings.HasPrefix(origin, "http://localhost:") &&
+					origin != "http://127.0.0.1" &&
+					origin != "http://localhost" {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-origin requests to local API are blocked."})
+					return
+				}
+			}
+			if fetchSite := strings.TrimSpace(strings.ToLower(r.Header.Get("Sec-Fetch-Site"))); fetchSite != "" {
+				if fetchSite != "same-origin" && fetchSite != "none" {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-site fetch to local API is blocked."})
+					return
+				}
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -145,6 +180,12 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/local/approval", s.handleLocalApprovalPage)
 	mux.HandleFunc("/local/bubble", s.handleLocalBubblePage)
 	mux.HandleFunc("/local/splash", s.handleLocalSplashPage)
+	mux.HandleFunc("/local/edge", s.handleLocalEdgePage)
+	mux.HandleFunc("/local/preview", s.handleLocalPreviewPage)
+	mux.HandleFunc("/local/api/last-received", s.handleLocalLastReceived)
+	mux.HandleFunc("/local/api/preview-thumb", s.handleLocalPreviewThumb)
+	mux.HandleFunc("/local/api/copy-image", s.handleLocalCopyImage)
+	mux.HandleFunc("/local/api/open-edge", s.handleLocalOpenEdge)
 	mux.HandleFunc("/local/api/device/permissions", s.handleLocalDevicePermissions)
 	mux.HandleFunc("/local/api/send-screenshot", s.handleLocalSendScreenshot)
 	mux.HandleFunc("/local/api/copy-text", s.handleLocalCopyText)
@@ -643,7 +684,25 @@ func (s *Server) handleUploadFinish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !st.IsFolder {
-		platform.ShowNotification("File Received", fmt.Sprintf("Saved %s from %s", st.FileName, st.DeviceName))
+		ext := strings.ToLower(filepath.Ext(st.FileName))
+		isImg := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".gif" || ext == ".bmp"
+		s.lastRecvMu.Lock()
+		s.lastRecv = &LastReceivedItem{
+			ID:         id,
+			FileName:   st.FileName,
+			FinalPath:  st.FinalPath,
+			DeviceName: st.DeviceName,
+			Size:       st.TotalSize,
+			IsImage:    isImg,
+			Timestamp:  time.Now().Format("15:04:05"),
+		}
+		s.lastRecvMu.Unlock()
+		cNow := s.cfg.Get()
+		if cNow.ReceivePopupCard {
+			go platform.ShowReceivePreview(cNow.Port, cNow.EdgePortalSide)
+		} else {
+			platform.ShowNotification("File Received", fmt.Sprintf("Saved %s from %s", st.FileName, st.DeviceName))
+		}
 	}
 
 	s.broadcast(ProgressEvent{
@@ -893,6 +952,9 @@ func (s *Server) handleLocalSaveSettings(w http.ResponseWriter, r *http.Request)
 		AllowRemoteControl   bool   `json:"allow_remote_control"`
 		AllowScreenshot      bool   `json:"allow_screenshot"`
 		FloatingBubble       bool   `json:"floating_bubble"`
+		EdgePortal           bool   `json:"edge_portal"`
+		EdgePortalSide       string `json:"edge_portal_side"`
+		ReceivePopupCard     bool   `json:"receive_popup_card"`
 		AutoOrganize         bool   `json:"auto_organize"`
 		KeepAwake            bool   `json:"keep_awake"`
 		SoundEnabled         bool   `json:"sound_enabled"`
@@ -902,6 +964,7 @@ func (s *Server) handleLocalSaveSettings(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid settings payload."})
 		return
 	}
+	prev := s.cfg.Get()
 	_ = platform.SetStartup(req.StartWithWindows)
 	_ = platform.SetContextMenu(req.ContextMenu)
 	err := s.cfg.Update(func(cfg *config.Settings) {
@@ -922,6 +985,11 @@ func (s *Server) handleLocalSaveSettings(w http.ResponseWriter, r *http.Request)
 		cfg.AllowRemoteControl = req.AllowRemoteControl
 		cfg.AllowScreenshot = req.AllowScreenshot
 		cfg.FloatingBubble = req.FloatingBubble
+		cfg.EdgePortal = req.EdgePortal
+		if req.EdgePortalSide == "left" || req.EdgePortalSide == "right" {
+			cfg.EdgePortalSide = req.EdgePortalSide
+		}
+		cfg.ReceivePopupCard = req.ReceivePopupCard
 		cfg.AutoOrganize = req.AutoOrganize
 		cfg.KeepAwake = req.KeepAwake
 		cfg.SoundEnabled = req.SoundEnabled
@@ -937,6 +1005,14 @@ func (s *Server) handleLocalSaveSettings(w http.ResponseWriter, r *http.Request)
 	updated := s.cfg.Get()
 	if updated.FloatingBubble != platform.IsBubbleOpen() {
 		_ = platform.ToggleBubble(updated.Port)
+	}
+	edgeChanged := updated.EdgePortal != prev.EdgePortal || updated.EdgePortalSide != prev.EdgePortalSide
+	if updated.EdgePortal {
+		if edgeChanged || !platform.IsEdgePortalOpen() {
+			platform.OpenEdgePortal(updated.Port, updated.EdgePortalSide)
+		}
+	} else if platform.IsEdgePortalOpen() {
+		platform.CloseEdgePortal()
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 }
@@ -1010,6 +1086,10 @@ func (s *Server) handleLocalOpenFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "File path is required."})
 		return
 	}
+	if !s.isAllowedLocalPath(req.Path) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Opening files outside QuickDrop storage is not allowed."})
+		return
+	}
 	if _, err := os.Stat(req.Path); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found on disk (it may have been moved or deleted)."})
 		return
@@ -1027,6 +1107,10 @@ func (s *Server) handleLocalLocateFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "File path is required."})
+		return
+	}
+	if !s.isAllowedLocalPath(req.Path) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Locating files outside QuickDrop storage is not allowed."})
 		return
 	}
 	if _, err := os.Stat(req.Path); err != nil {
@@ -2301,6 +2385,20 @@ table.idm-table td {
                     <label class="sw"><input type="checkbox" id="s_context_menu"><span class="sw-track"></span></label>
                   </div>
                   <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Screen-Edge Drop Portal (Borderless Share)</div><div class="chk-sub">Dock a slim drag-and-drop bar at the screen edge to shoot files to phone</div></div>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <select id="s_edge_portal_side" style="padding:4px 8px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;">
+                        <option value="right">Right Edge</option>
+                        <option value="left">Left Edge</option>
+                      </select>
+                      <label class="sw"><input type="checkbox" id="s_edge_portal"><span class="sw-track"></span></label>
+                    </div>
+                  </div>
+                  <div class="chk-row">
+                    <div class="chk-info"><div class="chk-title">Floating Receive Preview Card</div><div class="chk-sub">Pop up a sleek preview card at the screen edge when a file arrives</div></div>
+                    <label class="sw"><input type="checkbox" id="s_receive_popup_card"><span class="sw-track"></span></label>
+                  </div>
+                  <div class="chk-row">
                     <div class="chk-info"><div class="chk-title">Show Floating Drop Bubble</div><div class="chk-sub">Keep a compact always-on-top drop bubble on desktop</div></div>
                     <label class="sw"><input type="checkbox" id="s_floating_bubble"><span class="sw-track"></span></label>
                   </div>
@@ -2649,6 +2747,9 @@ async function loadState() {
       document.getElementById('s_auto_copy_text').checked = !!s.auto_copy_text;
       document.getElementById('s_save_clipboard_history').checked = !!s.save_clipboard_history;
       document.getElementById('s_floating_bubble').checked = !!s.floating_bubble;
+      document.getElementById('s_edge_portal').checked = !!s.edge_portal;
+      document.getElementById('s_edge_portal_side').value = s.edge_portal_side || 'right';
+      document.getElementById('s_receive_popup_card').checked = !!s.receive_popup_card;
       document.getElementById('s_auto_organize').checked = !!s.auto_organize;
       document.getElementById('s_start_with_windows').checked = !!s.start_with_windows;
       document.getElementById('s_context_menu').checked = !!s.context_menu;
@@ -2856,6 +2957,9 @@ async function saveSettings() {
     auto_copy_text: document.getElementById('s_auto_copy_text').checked,
     save_clipboard_history: document.getElementById('s_save_clipboard_history').checked,
     floating_bubble: document.getElementById('s_floating_bubble').checked,
+    edge_portal: document.getElementById('s_edge_portal').checked,
+    edge_portal_side: document.getElementById('s_edge_portal_side').value,
+    receive_popup_card: document.getElementById('s_receive_popup_card').checked,
     auto_organize: document.getElementById('s_auto_organize').checked,
     start_with_windows: document.getElementById('s_start_with_windows').checked,
     context_menu: document.getElementById('s_context_menu').checked,
@@ -3678,6 +3782,534 @@ window.addEventListener('drop', e => {
 
 loadTarget();
 setInterval(loadTarget, 5000);
+</script>
+</body>
+</html>`
+
+func (s *Server) handleLocalOpenEdge(w http.ResponseWriter, r *http.Request) {
+	c := s.cfg.Get()
+	open := platform.ToggleEdgePortal(c.Port, c.EdgePortalSide)
+	_ = s.cfg.Update(func(cfg *config.Settings) {
+		cfg.EdgePortal = open
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "open": open})
+}
+
+func (s *Server) handleLocalLastReceived(w http.ResponseWriter, r *http.Request) {
+	s.lastRecvMu.RLock()
+	item := s.lastRecv
+	s.lastRecvMu.RUnlock()
+	if item == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "No received file yet."})
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleLocalPreviewThumb(w http.ResponseWriter, r *http.Request) {
+	s.lastRecvMu.RLock()
+	item := s.lastRecv
+	s.lastRecvMu.RUnlock()
+	if item == nil || !item.IsImage || item.FinalPath == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, item.FinalPath)
+}
+
+func (s *Server) isAllowedLocalPath(rawPath string) bool {
+	cleaned := strings.TrimSpace(rawPath)
+	if cleaned == "" {
+		return false
+	}
+	absTarget, err := filepath.Abs(cleaned)
+	if err != nil {
+		return false
+	}
+	normTarget := strings.ToLower(filepath.Clean(absTarget))
+
+	// Allow anything inside configured SaveDir
+	if saveDir := s.cfg.Get().SaveDir; saveDir != "" {
+		if absSave, err := filepath.Abs(saveDir); err == nil {
+			normSave := strings.ToLower(filepath.Clean(absSave))
+			if normTarget == normSave || strings.HasPrefix(normTarget, normSave+string(filepath.Separator)) {
+				return true
+			}
+		}
+	}
+	// Allow exact match to latest received item
+	s.lastRecvMu.RLock()
+	lastPath := ""
+	if s.lastRecv != nil {
+		lastPath = s.lastRecv.FinalPath
+	}
+	s.lastRecvMu.RUnlock()
+	if lastPath != "" {
+		if absLast, err := filepath.Abs(lastPath); err == nil && strings.ToLower(filepath.Clean(absLast)) == normTarget {
+			return true
+		}
+	}
+	// Allow exact match to known clipboard image history
+	s.clipMu.RLock()
+	for _, c := range s.clipHistory {
+		if c.ImagePath != "" {
+			if absClip, err := filepath.Abs(c.ImagePath); err == nil && strings.ToLower(filepath.Clean(absClip)) == normTarget {
+				s.clipMu.RUnlock()
+				return true
+			}
+		}
+	}
+	s.clipMu.RUnlock()
+	return false
+}
+
+func (s *Server) handleLocalCopyImage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed."})
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Path == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing file path."})
+		return
+	}
+	if !s.isAllowedLocalPath(req.Path) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Path outside QuickDrop storage is not allowed."})
+		return
+	}
+	info, err := os.Stat(req.Path)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found."})
+		return
+	}
+	const maxCopyBytes = 25 * 1024 * 1024
+	if info.Size() > maxCopyBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Image exceeds 25 MB clipboard copy limit."})
+		return
+	}
+	raw, err := os.ReadFile(req.Path)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := platform.WriteClipboardImage(raw); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "copied"})
+}
+
+func (s *Server) handleLocalEdgePage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(renderThemedHTML(edgePortalHTML))
+}
+
+func (s *Server) handleLocalPreviewPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(renderThemedHTML(receivePreviewHTML))
+}
+
+const edgePortalHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>QuickDrop Edge Portal</title>
+<style>
+  * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #0A0A0C;
+    color: #F5F5F7;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .portal {
+    width: 100%; height: 100%;
+    background: #0A0A0C;
+    border: 1px solid rgba(255,255,255,0.14);
+    display: flex; align-items: center; justify-content: center;
+    transition: border-color 160ms ease, background 160ms ease;
+    position: relative;
+  }
+  .portal.over {
+    background: #0D1B2E;
+    border-color: #30D158;
+  }
+  .strip {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  }
+  .portal.expanded .strip { display: none; }
+  .beam {
+    width: 4px; height: 64px; border-radius: 99px;
+    background: linear-gradient(180deg, #0A84FF, #30D158);
+    box-shadow: 0 0 10px rgba(10,132,255,0.85);
+  }
+  .beam.off { background: #636366; box-shadow: none; }
+  .card {
+    display: none;
+    width: 100%; height: 100%;
+    padding: 14px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    text-align: center;
+  }
+  .portal.expanded .card { display: flex; }
+  .hdr { display: flex; align-items: center; gap: 8px; width: 100%; }
+  .hdr img { width: 26px; height: 26px; border-radius: 7px; flex-shrink: 0; }
+  .hdr-meta { text-align: left; min-width: 0; flex: 1; }
+  .hdr-title { font-size: 12px; font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hdr-sub { font-size: 10.5px; color: #30D158; font-weight: 600; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hdr-sub.off { color: #8E8E93; }
+  .drop-box {
+    width: 100%; flex: 1; margin: 10px 0;
+    border: 1.5px dashed rgba(10,132,255,0.65);
+    border-radius: 14px;
+    background: rgba(10,132,255,0.08);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 10px;
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .portal.over .drop-box {
+    border-color: #30D158;
+    background: rgba(48,209,88,0.16);
+    transform: scale(1.02);
+  }
+  .drop-ico { font-size: 26px; margin-bottom: 4px; }
+  .drop-lbl { font-size: 12px; font-weight: 700; color: #FFFFFF; }
+  .drop-hint { font-size: 10.5px; color: #98989D; margin-top: 2px; }
+  .foot { display: flex; gap: 6px; width: 100%; }
+  .btn {
+    flex: 1; height: 28px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.12);
+    background: #1C1C1E; color: #F5F5F7; font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  .btn:hover { background: #2C2C2E; }
+  .btn.pri { background: #0A84FF; border-color: #0A84FF; color: #fff; }
+</style>
+</head>
+<body>
+  <div id="portal" class="portal">
+    <div class="strip" title="Drag files to screen edge to send via QuickDrop LAN">
+      <div id="beam" class="beam off"></div>
+    </div>
+    <div class="card">
+      <div class="hdr">
+        <img src="/local/logo.png" alt="QD">
+        <div class="hdr-meta">
+          <div class="hdr-title">Edge Portal</div>
+          <div id="devSub" class="hdr-sub off" onclick="cycleDevice(event)" title="Click to switch target device">No device online</div>
+        </div>
+      </div>
+      <div class="drop-box" onclick="pickFiles()">
+        <div class="drop-ico" id="ico">&#8679;</div>
+        <div class="drop-lbl" id="lbl">Drop Files Here</div>
+        <div class="drop-hint" id="hint">Cross border to phone</div>
+      </div>
+      <div class="foot">
+        <button class="btn pri" onclick="pickFiles()">Browse</button>
+        <button class="btn" onclick="openHub()">Hub</button>
+      </div>
+    </div>
+    <input id="fi" type="file" multiple style="display:none">
+  </div>
+<script>
+let targetId = '';
+let targetName = '';
+let onlineList = [];
+let expanded = false;
+let collapseTimer = null;
+let pickerOpen = false;
+const portal = document.getElementById('portal');
+
+function setExpanded(next) {
+  if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
+  if (expanded === next) return;
+  expanded = next;
+  portal.classList.toggle('expanded', next);
+  if (typeof window.qdEdgeState === 'function') window.qdEdgeState(next);
+  if (next) loadTargets();
+}
+
+function scheduleCollapse() {
+  if (pickerOpen) return;
+  if (collapseTimer) clearTimeout(collapseTimer);
+  collapseTimer = setTimeout(() => { if (!pickerOpen) setExpanded(false); }, 450);
+}
+
+portal.addEventListener('mouseenter', () => setExpanded(true));
+portal.addEventListener('mouseleave', () => scheduleCollapse());
+
+async function loadTargets() {
+  try {
+    const r = await fetch('/local/api/state');
+    const d = await r.json();
+    onlineList = (d.devices || []).filter(x => x.online);
+    const beam = document.getElementById('beam');
+    const sub = document.getElementById('devSub');
+    if (onlineList.length > 0) {
+      if (targetId !== '__ALL__' && !onlineList.some(x => x.id === targetId)) {
+        targetId = onlineList[0].id;
+      }
+      targetName = targetId === '__ALL__'
+        ? ('All Online (' + onlineList.length + ')')
+        : (onlineList.find(x => x.id === targetId) || onlineList[0]).name;
+      beam.classList.remove('off');
+      sub.classList.remove('off');
+      sub.textContent = targetName + (onlineList.length > 1 ? ' ▾' : '');
+      document.getElementById('hint').textContent = 'Drop to send to ' + targetName;
+    } else {
+      targetId = '';
+      targetName = '';
+      beam.classList.add('off');
+      sub.classList.add('off');
+      sub.textContent = 'No device online';
+      document.getElementById('hint').textContent = 'Connect phone on Wi-Fi';
+    }
+  } catch (e) {}
+}
+
+function cycleDevice(e) {
+  if (e) e.stopPropagation();
+  if (onlineList.length <= 1) return;
+  const ids = onlineList.map(x => x.id).concat(['__ALL__']);
+  const idx = ids.indexOf(targetId);
+  targetId = ids[(idx + 1) % ids.length];
+  loadTargets();
+}
+
+function pickFiles() {
+  pickerOpen = true;
+  document.getElementById('fi').click();
+}
+
+document.getElementById('fi').addEventListener('change', (e) => {
+  pickerOpen = false;
+  if (e.target.files && e.target.files.length) uploadFiles(e.target.files);
+  e.target.value = '';
+});
+
+async function uploadFiles(fileList) {
+  if (!targetId) {
+    await loadTargets();
+    if (!targetId) {
+      document.getElementById('lbl').textContent = 'No Device Online';
+      return;
+    }
+  }
+  const fd = new FormData();
+  fd.append('device_id', targetId);
+  for (const f of fileList) fd.append('files', f, f.name);
+  document.getElementById('lbl').textContent = 'Sending ' + fileList.length + '...';
+  try {
+    const r = await fetch('/local/api/send-uploaded', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (r.ok) {
+      document.getElementById('lbl').textContent = 'Sent to ' + targetName + '!';
+      setTimeout(() => {
+        document.getElementById('lbl').textContent = 'Drop Files Here';
+        scheduleCollapse();
+      }, 1500);
+    } else {
+      document.getElementById('lbl').textContent = d.error || 'Send Failed';
+    }
+  } catch (err) {
+    document.getElementById('lbl').textContent = 'Transfer Error';
+  }
+}
+
+async function openHub() {
+  try { await fetch('/local/api/open-hub', { method: 'POST' }); } catch (e) {}
+}
+
+portal.addEventListener('dragenter', (e) => { e.preventDefault(); setExpanded(true); portal.classList.add('over'); });
+portal.addEventListener('dragover', (e) => { e.preventDefault(); setExpanded(true); portal.classList.add('over'); });
+portal.addEventListener('dragleave', (e) => {
+  if (!portal.contains(e.relatedTarget)) { portal.classList.remove('over'); scheduleCollapse(); }
+});
+portal.addEventListener('drop', (e) => {
+  e.preventDefault();
+  portal.classList.remove('over');
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+    uploadFiles(e.dataTransfer.files);
+  }
+});
+
+loadTargets();
+setInterval(loadTargets, 4000);
+</script>
+</body>
+</html>`
+
+const receivePreviewHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>QuickDrop Receive Preview</title>
+<style>
+  * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #141416;
+    color: #F5F5F7;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    width: 100%; height: 100%;
+    padding: 12px;
+    border-radius: 20px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: linear-gradient(180deg, #1C1C1E 0%, #111113 100%);
+    display: flex; flex-direction: column; gap: 9px;
+    animation: popIn 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  @keyframes popIn {
+    from { opacity: 0; transform: scale(0.92) translateX(14px); }
+    to   { opacity: 1; transform: scale(1) translateX(0); }
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .badge { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .badge img { width: 22px; height: 22px; border-radius: 6px; }
+  .from { font-size: 11.5px; font-weight: 700; color: #30D158; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .close-btn {
+    width: 24px; height: 24px; border-radius: 50%; border: none;
+    background: rgba(255,255,255,0.1); color: #F5F5F7; font-size: 13px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .close-btn:hover { background: rgba(255,255,255,0.2); }
+  .preview {
+    flex: 1; min-height: 0;
+    border-radius: 13px;
+    background: #0A0A0C;
+    border: 1px solid rgba(255,255,255,0.08);
+    overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  .preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .file-box { text-align: center; padding: 12px; }
+  .file-ico { font-size: 38px; margin-bottom: 6px; }
+  .file-ext { font-size: 11px; font-weight: 800; color: #0A84FF; letter-spacing: 0.8px; text-transform: uppercase; }
+  .meta { min-width: 0; }
+  .fname { font-size: 12.5px; font-weight: 700; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fsize { font-size: 11px; color: #98989D; margin-top: 1px; }
+  .acts { display: flex; gap: 6px; }
+  .btn {
+    flex: 1; height: 30px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.12);
+    background: #2C2C2E; color: #F5F5F7; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  }
+  .btn:hover { background: #3A3A3C; }
+  .btn.pri { background: #0A84FF; border-color: #0A84FF; color: #FFFFFF; }
+  .btn.pri:hover { background: #0071E3; }
+</style>
+</head>
+<body>
+  <div class="card" id="card">
+    <div class="top">
+      <div class="badge">
+        <img src="/local/logo.png" alt="QD">
+        <div class="from" id="fromLbl">Received via QuickDrop</div>
+      </div>
+      <button class="close-btn" onclick="closeCard()" title="Close">&times;</button>
+    </div>
+    <div class="preview" id="previewBox" onclick="openFile()" title="Click to open file">
+      <div class="file-box">
+        <div class="file-ico">&#128196;</div>
+        <div class="file-ext" id="extLbl">FILE</div>
+      </div>
+    </div>
+    <div class="meta">
+      <div class="fname" id="fname">Loading...</div>
+      <div class="fsize" id="fsize"></div>
+    </div>
+    <div class="acts">
+      <button class="btn pri" onclick="openFile()">Open</button>
+      <button class="btn" onclick="locateFile()">Folder</button>
+      <button class="btn" id="copyBtn" style="display:none" onclick="copyImg()">Copy</button>
+    </div>
+  </div>
+<script>
+let item = null;
+let lastItemId = '';
+let autoTimer = null;
+
+function fmtSize(b) {
+  if (!b) return '';
+  if (b < 1024) return b + ' B';
+  if (b < 1048576) return (b / 1024).toFixed(0) + ' KB';
+  if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
+  return (b / 1073741824).toFixed(2) + ' GB';
+}
+
+function closeCard() {
+  if (typeof window.qdClosePreview === 'function') window.qdClosePreview();
+  else window.close();
+}
+
+function resetAutoClose() {
+  if (autoTimer) clearTimeout(autoTimer);
+  autoTimer = setTimeout(closeCard, 9500);
+}
+
+const cardEl = document.getElementById('card');
+cardEl.addEventListener('mouseenter', () => { if (autoTimer) clearTimeout(autoTimer); });
+cardEl.addEventListener('mouseleave', () => resetAutoClose());
+
+async function loadItem() {
+  try {
+    const r = await fetch('/local/api/last-received');
+    if (!r.ok) return;
+    const next = await r.json();
+    if (next.id && next.id === lastItemId) return;
+    item = next;
+    lastItemId = next.id || '';
+    document.getElementById('fromLbl').textContent = 'From ' + (item.device_name || 'Device');
+    document.getElementById('fname').textContent = item.file_name || 'Received File';
+    document.getElementById('fsize').textContent = fmtSize(item.size) + (item.timestamp ? ' • ' + item.timestamp : '');
+    const box = document.getElementById('previewBox');
+    if (item.is_image) {
+      box.innerHTML = '<img src="/local/api/preview-thumb?t=' + Date.now() + '" alt="Preview">';
+      document.getElementById('copyBtn').style.display = 'inline-block';
+      document.getElementById('copyBtn').textContent = 'Copy';
+    } else {
+      const parts = (item.file_name || '').split('.');
+      const ext = parts.length > 1 ? parts.pop().toUpperCase() : 'FILE';
+      box.innerHTML = '<div class="file-box"><div class="file-ico">&#128196;</div><div class="file-ext">' + ext + '</div></div>';
+      document.getElementById('copyBtn').style.display = 'none';
+    }
+    resetAutoClose();
+  } catch (e) {}
+}
+
+async function openFile() {
+  if (!item || !item.final_path) return;
+  await fetch('/local/api/open-file', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ path: item.final_path }) });
+  closeCard();
+}
+
+async function locateFile() {
+  if (!item || !item.final_path) return;
+  await fetch('/local/api/locate-file', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ path: item.final_path }) });
+  closeCard();
+}
+
+async function copyImg() {
+  if (!item || !item.final_path) return;
+  const r = await fetch('/local/api/copy-image', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ path: item.final_path }) });
+  if (r.ok) {
+    document.getElementById('copyBtn').textContent = 'Copied!';
+    setTimeout(closeCard, 700);
+  }
+}
+
+loadItem();
+setInterval(loadItem, 900);
+resetAutoClose();
 </script>
 </body>
 </html>`

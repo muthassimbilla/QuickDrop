@@ -47,6 +47,9 @@ type Settings struct {
 	AllowRemoteControl   bool                     `json:"allow_remote_control"`
 	AllowScreenshot      bool                     `json:"allow_screenshot"`
 	FloatingBubble       bool                     `json:"floating_bubble"`
+	EdgePortal           bool                     `json:"edge_portal"`
+	EdgePortalSide       string                   `json:"edge_portal_side"`
+	ReceivePopupCard     bool                     `json:"receive_popup_card"`
 	AutoOrganize         bool                     `json:"auto_organize"`
 	KeepAwake            bool                     `json:"keep_awake"`
 	SoundEnabled         bool                     `json:"sound_enabled"`
@@ -113,6 +116,9 @@ func Load() (*Store, error) {
 		AllowRemoteControl:   false,
 		AllowScreenshot:      true,
 		FloatingBubble:       false,
+		EdgePortal:           true,
+		EdgePortalSide:       "right",
+		ReceivePopupCard:     true,
 		AutoOrganize:         true,
 		KeepAwake:            true,
 		SoundEnabled:         true,
@@ -146,6 +152,12 @@ func Load() (*Store, error) {
 			}
 			if s.data.DuplicatePolicy == "" {
 				s.data.DuplicatePolicy = DuplicateAutoRename
+			}
+			if s.data.EdgePortalSide == "" {
+				s.data.EdgePortalSide = "right"
+				s.data.EdgePortal = true
+				s.data.ReceivePopupCard = true
+				_ = s.Save()
 			}
 			return s, nil
 		}

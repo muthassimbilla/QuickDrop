@@ -7,6 +7,7 @@ import 'screens/clipboard_vault_screen.dart';
 import 'screens/devices_screen.dart';
 import 'screens/permission_gate_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/shelf_screen.dart';
 import 'screens/transfers_screen.dart';
 import 'services/device_store.dart';
 import 'services/local_receiver.dart';
@@ -63,6 +64,8 @@ class _QuickDropRootState extends State<QuickDropRoot> {
     await _receiver.start();
     if (_store.settings.backgroundReceiverService) {
       unawaited(NativeBridge.startBackgroundService());
+    } else {
+      unawaited(NativeBridge.stopBackgroundService());
     }
     unawaited(_transferService.refreshOnlineStatuses());
     _startClipboardSyncWatcher();
@@ -235,7 +238,12 @@ class _MainShellState extends State<MainShell> {
       DevicesScreen(
         store: widget.store,
         transferService: widget.transferService,
-        onOpenTransfers: () => _selectTab(1),
+        onOpenTransfers: () => _selectTab(2),
+      ),
+      ShelfScreen(
+        store: widget.store,
+        transferService: widget.transferService,
+        onOpenTransfers: () => _selectTab(2),
       ),
       TransfersScreen(transferService: widget.transferService),
       SettingsScreen(store: widget.store, transferService: widget.transferService),
@@ -327,7 +335,7 @@ class _MainShellState extends State<MainShell> {
       if (files.isEmpty) return;
       await widget.transferService.enqueueFiles(chosen, files);
       if (!mounted) return;
-      _selectTab(1);
+      _selectTab(2);
       await AppDialog.success(
         context,
         title: 'Shared Files Queued',
@@ -410,7 +418,7 @@ class _MainShellState extends State<MainShell> {
             ),
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final itemWidth = constraints.maxWidth / 3;
+                final itemWidth = constraints.maxWidth / 4;
                 return Stack(
                   children: [
                     // Silky-smooth sliding active pill capsule
@@ -437,16 +445,22 @@ class _MainShellState extends State<MainShell> {
                           onTap: () => _selectTab(0),
                         ),
                         _SmoothNavItem(
-                          icon: Icons.swap_vert_rounded,
-                          label: 'Transfers',
+                          icon: Icons.photo_library_rounded,
+                          label: 'Shelf',
                           selected: _tab == 1,
                           onTap: () => _selectTab(1),
                         ),
                         _SmoothNavItem(
-                          icon: Icons.settings_rounded,
-                          label: 'Settings',
+                          icon: Icons.swap_vert_rounded,
+                          label: 'Queue',
                           selected: _tab == 2,
                           onTap: () => _selectTab(2),
+                        ),
+                        _SmoothNavItem(
+                          icon: Icons.settings_rounded,
+                          label: 'Settings',
+                          selected: _tab == 3,
+                          onTap: () => _selectTab(3),
                         ),
                       ],
                     ),
@@ -487,21 +501,29 @@ class _SmoothNavItem extends StatelessWidget {
             duration: const Duration(milliseconds: 220),
             curve: Curves.easeOutCubic,
             scale: selected ? 1.03 : 0.96,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 20, color: fg),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                    color: fg,
-                  ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 19, color: fg),
+                    const SizedBox(height: 2),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                        color: fg,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),

@@ -307,7 +307,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    const appVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.5.12');
+    const appVer = String.fromEnvironment('APP_VERSION', defaultValue: 'v1.6.1');
     return AnimatedBuilder(
       animation: widget.store,
       builder: (context, _) {
@@ -402,8 +402,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
               ),
               const Divider(height: 1, indent: 16, endIndent: 16),
               SwitchListTile(
-                title: const Text('Background Receive Service', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                subtitle: const Text('Keep listening for files & approval popups in background', style: TextStyle(fontSize: 12)),
+                title: const Text('Always-On Background Service', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                subtitle: const Text('Optional persistent notification to receive when app is closed', style: TextStyle(fontSize: 12)),
                 value: s.backgroundReceiverService,
                 onChanged: (v) async {
                   s.backgroundReceiverService = v;
